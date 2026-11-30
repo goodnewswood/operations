@@ -1303,7 +1303,8 @@ const logWaste = (e) => Number(e.wasteBoards ?? e.toWaste) || 0;
 // batch with no time would otherwise read as infinitely fast.
 const TARGET_MULTIPLIER = 1.1;
 function stepRate(sortLog, step) {
-  const rows = (sortLog || []).filter((e) => (!step || logStep(e) === step) && Number(e.seconds) > 0);
+  // Time-only entries have no boards, so they'd drag the rate down.
+  const rows = (sortLog || []).filter((e) => (!step || logStep(e) === step) && Number(e.seconds) > 0 && !e.timeOnly);
   const boards = rows.reduce((sum, e) => sum + logBoardsIn(e), 0);
   const seconds = rows.reduce((sum, e) => sum + (Number(e.seconds) || 0), 0);
   const rate = seconds > 0 ? boards / (seconds / 3600) : 0;
@@ -2252,15 +2253,31 @@ const byBoardRank = (a, b) => {
    anyone reads the board by. */
 function WorkOrderKanban({ workOrders, products, goals, onOpen, onMove, onToggleStar }) {
   const [draggedId, setDraggedId] = useState(null);
+  // Tap a card to pick it up, then drag it or use the stage buttons. Tap
+  // it again to open it. A card that isn't picked up never moves, so
+  // scrolling past the board can't shuffle the jobs by accident.
+  const [selectedId, setSelectedId] = useState(null);
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === "Escape") setSelectedId(null); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  // Straight to another stage, at the bottom of that column.
+  const moveTo = (w, status) => {
+    if (!status || status === (w.status || "not_started")) return;
+    const ids = workOrders.filter((x) => (x.status || "not_started") === status && x.id !== w.id).map((x) => x.id);
+    ids.push(w.id);
+    onMove(w.id, status, ids);
+  };
   // Where the dragged card would land: which column, and the card it
   // would sit in front of (null means the bottom of that column).
   const [drop, setDrop] = useState(null);
 
   /* Dragging runs on pointer events, not HTML5 drag and drop. Phones never
      fire drag events, so on a phone the board simply could not be
-     reordered at all. A finger drags from the grip on the card, the one
-     spot that doesn't scroll the page instead; a mouse can still pick a
-     card up anywhere on it. Refs, not state, because a drag has to read
+     reordered at all. Only the card that's been tapped to select it can
+     be dragged, by finger or mouse, so the rest of the board scrolls
+     freely. Refs, not state, because a drag has to read
      its own position inside listeners that were attached when it started. */
   const stripRef = useRef(null);
   const dragRef = useRef(null);
@@ -2343,12 +2360,13 @@ function WorkOrderKanban({ workOrders, products, goals, onOpen, onMove, onToggle
   }
   function onPointerCancel() { unlisten(); finish(); }
 
-  const startDrag = (e, w, fromGrip) => {
+  const startDrag = (e, w) => {
+    // Only the picked-up card drags. Everything else scrolls or selects.
+    if (selectedId !== w.id) return;
     if (e.pointerType === "mouse" && e.button !== 0) return;
-    if (e.pointerType !== "mouse" && !fromGrip) return;
-    if (!fromGrip && e.target?.closest?.("button")) return;
-    dragRef.current = { id: w.id, x: e.clientX, y: e.clientY, armed: fromGrip && e.pointerType !== "mouse" };
-    if (dragRef.current.armed) setDraggedId(w.id);
+    if (e.target?.closest?.("button, select")) return;
+    // A press only becomes a drag once it moves, so a tap still opens it.
+    dragRef.current = { id: w.id, x: e.clientX, y: e.clientY, armed: false };
     window.addEventListener("pointermove", onPointerMove, { passive: false });
     window.addEventListener("pointerup", onPointerUp);
     window.addEventListener("pointercancel", onPointerCancel);
@@ -2359,7 +2377,8 @@ function WorkOrderKanban({ workOrders, products, goals, onOpen, onMove, onToggle
     // labels (absolutely positioned) belong to. Without it they escape the
     // sideways scroll and stretch the whole page past the phone's width,
     // which made phones zoom the app out to a third of the screen.
-    <div ref={stripRef} className="relative flex gap-3 overflow-x-auto pb-2">
+    <div ref={stripRef} className="relative flex gap-3 overflow-x-auto pb-2"
+      onClick={(e) => { if (!e.target.closest?.("[data-wo-card]")) setSelectedId(null); }}>
       {STATUS_FLOW.map((status) => {
         const col = workOrders.filter((w) => (w.status || "not_started") === status);
         const others = col.filter((w) => w.id !== draggedId);
@@ -2399,15 +2418,21 @@ function WorkOrderKanban({ workOrders, products, goals, onOpen, onMove, onToggle
                     data-wo-card={w.id}
                     data-wo-status={status}
                     title={w.number}
-                    onPointerDown={(e) => startDrag(e, w, false)}
+                    onPointerDown={(e) => startDrag(e, w)}
                     onClick={() => {
                       // The click that ends a drag shouldn't also open the job.
                       if (clickBlocked.current) { clickBlocked.current = false; return; }
-                      onOpen(w.id);
+                      if (selectedId === w.id) onOpen(w.id);
+                      else setSelectedId(w.id);
                     }}
                     className="rounded-sm px-2.5 py-2"
                     style={{
-                      background: C.paper, border: `1px solid ${urgent ? C.gold : C.kraft}`, cursor: "grab",
+                      background: selectedId === w.id ? "#fffaf0" : C.paper,
+                      border: selectedId === w.id ? `2px solid ${C.ink}` : `1px solid ${urgent ? C.gold : C.kraft}`,
+                      cursor: selectedId === w.id ? "grab" : "pointer",
+                      // The picked-up card takes the finger for dragging;
+                      // every other card lets the page scroll.
+                      touchAction: selectedId === w.id ? "none" : "auto",
                       opacity: draggedId === w.id ? 0.4 : 1,
                       boxShadow: lineAbove ? `0 -5px 0 -2px ${color}` : lineBelow ? `0 5px 0 -2px ${color}` : "none",
                     }}
@@ -2417,16 +2442,6 @@ function WorkOrderKanban({ workOrders, products, goals, onOpen, onMove, onToggle
                       <div style={{ fontWeight: 800, fontSize: 13, lineHeight: 1.25 }}>{title || w.customerName || "Untitled job"}</div>
                       <div className="flex items-center gap-1 shrink-0">
                         <WoStar wo={w} onToggle={onToggleStar} size={15} />
-                        {/* touchAction none: on a phone this is the one part of
-                            the card a finger drags instead of scrolling. */}
-                        <button
-                          type="button" aria-label="Drag to move this job" title="Drag to move this job"
-                          onPointerDown={(e) => { e.stopPropagation(); startDrag(e, w, true); }}
-                          onClick={(e) => e.stopPropagation()}
-                          style={{ touchAction: "none", cursor: "grab", color: C.kraftDark, lineHeight: 0, padding: "2px 0 2px 2px" }}
-                        >
-                          <GripVertical size={16} />
-                        </button>
                       </div>
                     </div>
                     {title && <div className="mt-0.5" style={{ fontSize: 12, color: C.faint }}>{w.customerName || "No customer"}</div>}
@@ -2441,6 +2456,34 @@ function WorkOrderKanban({ workOrders, products, goals, onOpen, onMove, onToggle
                     )}
                     <AssigneeTags names={w.assignees} />
                     <ClockBadge wo={w} goals={goals} />
+                    {selectedId === w.id && (() => {
+                      const at = STATUS_FLOW.indexOf(status);
+                      const prev = STATUS_FLOW[at - 1], next = STATUS_FLOW[at + 1];
+                      const stop = (e) => e.stopPropagation();
+                      return (
+                        <div className="mt-2 pt-2 space-y-1.5" style={{ borderTop: `1px solid ${C.kraft}` }} onClick={stop} onPointerDown={stop}>
+                          <div className="flex items-center gap-1">
+                            <button type="button" disabled={!prev} onClick={() => moveTo(w, prev)} title={prev ? `Move to ${STATUS_LABEL[prev]}` : ""}
+                              className="px-2 py-1 rounded-sm" style={{ border: `1px solid ${C.kraftDark}`, opacity: prev ? 1 : 0.3, lineHeight: 0 }}>
+                              <ChevronLeft size={14} />
+                            </button>
+                            <select value={status} onChange={(e) => moveTo(w, e.target.value)}
+                              style={{ ...inputStyle, padding: "4px 6px", fontSize: 12, flex: 1, minWidth: 0 }}>
+                              {STATUS_FLOW.map((st) => <option key={st} value={st}>{STATUS_LABEL[st]}</option>)}
+                            </select>
+                            <button type="button" disabled={!next} onClick={() => moveTo(w, next)} title={next ? `Move to ${STATUS_LABEL[next]}` : ""}
+                              className="px-2 py-1 rounded-sm" style={{ border: `1px solid ${C.kraftDark}`, opacity: next ? 1 : 0.3, lineHeight: 0 }}>
+                              <ChevronRight size={14} />
+                            </button>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span style={{ fontFamily: MONO, fontSize: 10, color: C.faint }}>drag to reorder</span>
+                            <button type="button" onClick={() => onOpen(w.id)} className="px-2 py-1 rounded-sm text-xs"
+                              style={{ fontFamily: MONO, background: C.ink, color: "#fff" }}>Open</button>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 );
               })}
@@ -3052,57 +3095,106 @@ const sessionWallSec = (clock, now = Date.now()) => {
 const legacyManSec = (clock) => (sessionActive(clock) ? Number(clock.bankedManSec) || 0 : clockManSeconds(clock));
 const sessionJobsLabel = (clock) => [...new Set((clock?.jobs || []).map((j) => stepLabel(j.step)))].join(", ");
 
-function useWorkSession({ target, kind, onClockChange, onStopAndLog, onEvent }) {
+// Several people can be on one order at once, each on their own step
+// (Loya sorting while Will chops), so an order carries a list of clocks.
+// Orders from before that kept one clock in `clock`; that one still
+// counts and still stops, it just isn't where new clocks go.
+const woSessions = (t) => {
+  const list = Array.isArray(t?.clocks) ? t.clocks.filter(sessionActive) : [];
+  if (sessionActive(t?.clock) && !list.some((x) => x.id === "main")) list.unshift({ ...t.clock, id: "main" });
+  return list;
+};
+
+function useWorkSession({ target, kind, onSessionsChange, onStopAndLog, onEvent }) {
   const clock = target.clock || {};
-  const active = sessionActive(clock);
-  const running = active && !!clock.runningSince;
+  const list = woSessions(target);
+  const anyRunning = list.some((x) => x.runningSince);
   const [, setTick] = useState(0);
   useEffect(() => {
-    if (!running) return;
+    if (!anyRunning) return;
     const t = setInterval(() => setTick((n) => n + 1), 1000);
     return () => clearInterval(t);
-  }, [running]);
-  const wallSec = active ? sessionWallSec(clock) : 0;
-  const crew = active && Array.isArray(clock.crew) ? clock.crew : [];
-  const headcount = active ? Math.max(1, crew.length) : 0;
+  }, [anyRunning]);
+
+  // Every write puts all clocks in `clocks` and leaves only the old job
+  // clock's banked hours in `clock`, so the old single clock moves over
+  // the first time anything changes.
+  const write = (next) => onSessionsChange({
+    clocks: next.filter(sessionActive),
+    clock: { bankedManSec: legacyManSec(clock) },
+  });
+  const patchOne = (id, fn) => write(woSessions(target).map((x) => (x.id === id ? fn(x) : x)));
+  const what = (x) => `${sessionJobsLabel(x)}${x.crew?.length ? `, ${x.crew.join(" + ")}` : ""}`;
+
+  const sessions = list.map((x) => {
+    const crew = Array.isArray(x.crew) ? x.crew : [];
+    const wallSec = sessionWallSec(x);
+    return {
+      id: x.id, clock: x, crew, wallSec, running: !!x.runningSince, headcount: Math.max(1, crew.length),
+      pause: () => patchOne(x.id, (c) => ({ ...c, wallSec: sessionWallSec(c), runningSince: "" })),
+      resume: () => patchOne(x.id, (c) => ({ ...c, runningSince: new Date().toISOString() })),
+      // Fix a clock someone forgot to start or stop. A running clock keeps
+      // running from the new time.
+      setTime: (secs) => {
+        const sec = Math.max(0, Math.round(Number(secs) || 0));
+        patchOne(x.id, (c) => ({ ...c, wallSec: sec, runningSince: c.runningSince ? new Date().toISOString() : "" }));
+        onEvent?.(`Changed the ${sessionJobsLabel(x)} clock from ${fmtDuration(wallSec)} to ${fmtDuration(sec)}`);
+      },
+      // A straight run of several steps shares one clock, so the time is
+      // split evenly across them. Each count form shows its share and can
+      // be fixed.
+      stop: () => {
+        const total = Math.round(sessionWallSec(x));
+        const per = Math.round(total / x.jobs.length);
+        const queue = x.jobs.map((j) => ({
+          ...j, crew, seconds: per,
+          workOrderId: kind === "wo" ? target.id : "",
+          runId: kind === "run" ? target.id : "", runNumber: kind === "run" ? target.number : "",
+          label: target.number,
+        }));
+        write(woSessions(target).filter((c) => c.id !== x.id));
+        onEvent?.(`Stopped working after ${fmtDuration(total)} (${what(x)})`);
+        onStopAndLog(queue);
+      },
+      cancel: () => {
+        if (!window.confirm(`Throw away the ${sessionJobsLabel(x)} clock without logging it?`)) return;
+        write(woSessions(target).filter((c) => c.id !== x.id));
+        onEvent?.(`Canceled the ${sessionJobsLabel(x)} clock at ${fmtDuration(wallSec)} without logging`);
+      },
+    };
+  });
 
   const start = (queue) => {
     if (!queue.length) return;
     const names = queue[0].crew || [];
-    onClockChange({
-      bankedManSec: legacyManSec(clock),
-      runningSince: new Date().toISOString(), wallSec: 0, crew: names,
+    write([...woSessions(target), {
+      id: uid(), runningSince: new Date().toISOString(), wallSec: 0, crew: names,
       jobs: queue.map((j) => ({ step: j.step, lineId: j.lineId || "", seedInboundId: j.seedInboundId || "", seedOutboundId: j.seedOutboundId || "" })),
-    });
+    }]);
     onEvent?.(`Started working: ${[...new Set(queue.map((j) => stepLabel(j.step)))].join(", ")} (${names.join(" + ")})`);
   };
-  const pause = () => onClockChange({ ...clock, wallSec: sessionWallSec(clock), runningSince: "" });
-  const resume = () => onClockChange({ ...clock, runningSince: new Date().toISOString() });
-  // A straight run of several steps shares one clock, so the time is split
-  // evenly across them. Each count form shows its share and can be fixed.
-  const stop = () => {
-    const total = Math.round(sessionWallSec(clock));
-    const per = Math.round(total / clock.jobs.length);
-    const queue = clock.jobs.map((j) => ({
-      ...j, crew, seconds: per,
-      workOrderId: kind === "wo" ? target.id : "",
-      runId: kind === "run" ? target.id : "", runNumber: kind === "run" ? target.number : "",
-      label: target.number,
-    }));
-    onClockChange({ bankedManSec: Number(clock.bankedManSec) || 0 });
-    onEvent?.(`Stopped working after ${fmtDuration(total)} (${sessionJobsLabel(clock)})`);
-    onStopAndLog(queue);
-  };
-  const cancel = () => {
-    if (!window.confirm("Throw away this clock without logging any boards?")) return;
-    onClockChange({ bankedManSec: Number(clock.bankedManSec) || 0 });
-    onEvent?.(`Canceled the work clock at ${fmtDuration(sessionWallSec(clock))} without logging`);
-  };
-  return { clock, active, running, wallSec, crew, headcount, start, pause, resume, stop, cancel };
+  const liveManSec = sessions.reduce((a, x) => a + x.wallSec * x.headcount, 0);
+  return { clock, sessions, active: sessions.length > 0, liveManSec, start };
 }
 
-// The big button at the top of an order or run: Start when nothing is
-// going, the live clock and Stop when it is.
+// Hours and minutes boxes for fixing a clock or a logged time.
+function TimeEdit({ seconds, onSave, onCancel, saveLabel = "Set" }) {
+  const [h, setH] = useState(String(Math.floor((seconds || 0) / 3600)));
+  const [m, setM] = useState(String(Math.floor(((seconds || 0) % 3600) / 60)));
+  return (
+    <div className="flex items-center gap-2 flex-wrap">
+      <input type="number" min="0" style={{ ...inputStyle, width: 64 }} value={h} onChange={(e) => setH(e.target.value)} />
+      <span style={{ fontFamily: MONO, fontSize: 12 }}>h</span>
+      <input type="number" min="0" style={{ ...inputStyle, width: 64 }} value={m} onChange={(e) => setM(e.target.value)} />
+      <span style={{ fontFamily: MONO, fontSize: 12 }}>m</span>
+      <Btn kind="primary" onClick={() => onSave((Number(h) || 0) * 3600 + (Number(m) || 0) * 60)}><Check size={13} /> {saveLabel}</Btn>
+      {onCancel && <Btn onClick={onCancel}>Cancel</Btn>}
+    </div>
+  );
+}
+
+// The top of an order or run: each clock going on it, with its own Stop,
+// and Start for another step when someone else picks up a different one.
 function WorkSessionBar({ session, onStartClick, canStart = true }) {
   if (!session.active) {
     return canStart ? (
@@ -3110,11 +3202,51 @@ function WorkSessionBar({ session, onStartClick, canStart = true }) {
     ) : null;
   }
   return (
-    <div className="flex items-center gap-2 flex-wrap">
-      <span style={{ fontFamily: MONO, fontWeight: 800, fontSize: 15, color: session.running ? "#9BD18B" : C.gold }}>
-        {session.running ? "●" : "❚❚"} {fmtDuration(session.wallSec)}
-      </span>
-      <Btn kind="primary" onClick={session.stop} big><Square size={14} /> Stop and log boards</Btn>
+    <div className="space-y-2">
+      {session.sessions.map((x) => (
+        <div key={x.id} className="flex items-center gap-2 flex-wrap">
+          <span style={{ fontFamily: MONO, fontWeight: 800, fontSize: 15, color: x.running ? "#9BD18B" : C.gold }}>
+            {x.running ? "●" : "❚❚"} {fmtDuration(x.wallSec)}
+          </span>
+          <span style={{ fontSize: 13, fontWeight: 700 }}>{sessionJobsLabel(x.clock)}{x.crew.length ? ` · ${x.crew.join(" + ")}` : ""}</span>
+          <Btn kind="primary" onClick={x.stop}><Square size={13} /> Stop and log</Btn>
+        </div>
+      ))}
+      {canStart && <Btn kind="moss" onClick={onStartClick}><Plus size={14} /> Start another step</Btn>}
+    </div>
+  );
+}
+
+// One clock in the Work panel: the big time, who and what, and its
+// controls, including fixing the time when someone forgot to start or stop.
+function SessionCard({ x }) {
+  const [editing, setEditing] = useState(false);
+  return (
+    <div className="rounded-sm p-3 mb-2" style={{ background: C.paper, border: `1px solid ${C.kraft}` }}>
+      <div style={{ fontFamily: MONO, fontSize: 30, fontWeight: 800, lineHeight: 1, color: x.running ? C.moss : C.gold }}>
+        {fmtDuration(x.wallSec)}
+      </div>
+      <div className="mt-1 text-sm" style={{ fontWeight: 700 }}>
+        {sessionJobsLabel(x.clock)} · {x.crew.join(" + ") || "crew not set"}
+      </div>
+      <div style={{ fontFamily: MONO, fontSize: 11, color: C.faint }}>
+        {x.running ? "running" : "paused"} · {x.headcount} on it
+      </div>
+      {editing ? (
+        <div className="mt-3">
+          <div className="text-xs mb-1" style={{ color: C.faint }}>How long has this been going?</div>
+          <TimeEdit seconds={x.wallSec} onSave={(sec) => { x.setTime(sec); setEditing(false); }} onCancel={() => setEditing(false)} />
+        </div>
+      ) : (
+        <div className="mt-3 flex flex-wrap gap-2">
+          {x.running
+            ? <Btn onClick={x.pause}><Pause size={13} /> Pause</Btn>
+            : <Btn kind="moss" onClick={x.resume}><Play size={13} /> Resume</Btn>}
+          <Btn kind="primary" onClick={x.stop}><Square size={13} /> Stop and log</Btn>
+          <Btn onClick={() => setEditing(true)}><Clock size={13} /> Edit time</Btn>
+          <Btn onClick={x.cancel}><X size={13} /> Cancel</Btn>
+        </div>
+      )}
     </div>
   );
 }
@@ -3124,7 +3256,7 @@ function WorkPanel({ target, kind, session, goals, sortLog, runs, workOrders, on
   const loggedBy = kind === "run" ? loggedManSecondsForRun(sortLog, target.id) : loggedManSecondsByStep(sortLog, target.id, runs, workOrders);
   const loggedTotal = Object.values(loggedBy).reduce((a, b) => a + b, 0);
   const earlier = legacyManSec(session.clock);
-  const live = session.active ? session.wallSec * session.headcount : 0;
+  const live = session.liveManSec;
   const actual = earlier + loggedTotal + live;
   const estSec = est.hours * 3600;
   const pct = estSec > 0 ? actual / estSec : 0;
@@ -3139,31 +3271,17 @@ function WorkPanel({ target, kind, session, goals, sortLog, runs, workOrders, on
         <Timer size={16} style={{ color: C.faint }} /> Work
       </div>
 
-      {session.active ? (
-        <div className="rounded-sm p-3 mb-3" style={{ background: C.paper, border: `1px solid ${C.kraft}` }}>
-          <div style={{ fontFamily: MONO, fontSize: 30, fontWeight: 800, lineHeight: 1, color: session.running ? C.moss : C.gold }}>
-            {fmtDuration(session.wallSec)}
-          </div>
-          <div className="mt-1 text-sm" style={{ fontWeight: 700 }}>
-            {sessionJobsLabel(session.clock)} · {session.crew.join(" + ") || "crew not set"}
-          </div>
-          <div style={{ fontFamily: MONO, fontSize: 11, color: C.faint }}>
-            {session.running ? "running" : "paused"} · {session.headcount} on it
-          </div>
-          <div className="mt-3 flex flex-wrap gap-2">
-            {session.running
-              ? <Btn onClick={session.pause}><Pause size={13} /> Pause</Btn>
-              : <Btn kind="moss" onClick={session.resume}><Play size={13} /> Resume</Btn>}
-            <Btn kind="primary" onClick={session.stop}><Square size={13} /> Stop and log boards</Btn>
-            <Btn onClick={session.cancel}><X size={13} /> Cancel</Btn>
-          </div>
-        </div>
-      ) : canStart ? (
+      {session.sessions.map((x) => <SessionCard key={x.id} x={x} />)}
+      {canStart && (
         <div className="mb-3">
-          <Btn kind="moss" onClick={onStartClick}><Play size={13} /> Start working</Btn>
-          <div className="mt-1 text-xs" style={{ color: C.faint }}>Pick who and what. The clock runs here where everyone can see it. Stop it to count boards.</div>
+          <Btn kind="moss" onClick={onStartClick}>{session.active ? <><Plus size={13} /> Start another step</> : <><Play size={13} /> Start working</>}</Btn>
+          <div className="mt-1 text-xs" style={{ color: C.faint }}>
+            {session.active
+              ? "Someone on a different step? Give them their own clock so each step gets its own time."
+              : "Pick who and what. The clock runs here where everyone can see it. Stop it to log the work."}
+          </div>
         </div>
-      ) : null}
+      )}
 
       <div style={{ fontFamily: MONO, fontSize: 22, fontWeight: 800, lineHeight: 1, color: over ? C.redwood : C.ink }}>
         {fmtManHours(actual)}
@@ -3231,21 +3349,20 @@ function WorkPanel({ target, kind, session, goals, sortLog, runs, workOrders, on
 // Small live line for the board, so a job someone is working on right now
 // is visible without opening it.
 function ClockBadge({ wo }) {
-  const c = wo.clock;
-  const active = sessionActive(c);
-  const running = active && !!c.runningSince;
+  const list = woSessions(wo);
+  const running = list.some((c) => c.runningSince);
   const [, setTick] = useState(0);
   useEffect(() => {
     if (!running) return;
     const t = setInterval(() => setTick((n) => n + 1), 15000);
     return () => clearInterval(t);
   }, [running]);
-  if (!active) return null;
-  return (
-    <div className="mt-1" style={{ fontFamily: MONO, fontSize: 10.5, fontWeight: 700, color: running ? C.moss : C.gold }}>
-      {running ? "● " : "❚❚ "}{fmtDuration(sessionWallSec(c)).slice(0, 5)} · {sessionJobsLabel(c)}{c.crew?.length ? ` · ${c.crew.join(" + ")}` : ""}
+  if (!list.length) return null;
+  return list.map((c) => (
+    <div key={c.id} className="mt-1" style={{ fontFamily: MONO, fontSize: 10.5, fontWeight: 700, color: c.runningSince ? C.moss : C.gold }}>
+      {c.runningSince ? "● " : "❚❚ "}{fmtDuration(sessionWallSec(c)).slice(0, 5)} · {sessionJobsLabel(c)}{c.crew?.length ? ` · ${c.crew.join(" + ")}` : ""}
     </div>
-  );
+  ));
 }
 
 /* How long a work order has been open, and how long until it has to ship.
@@ -3418,11 +3535,21 @@ function describeWOChanges(a, b, { customers, products, statusLabel }) {
   // The work clock's start, stop and cancel are logged as events by the
   // work panel itself; pause and resume show up here. Older orders may
   // still carry the retired job clock, which is described the old way.
+  // Each clock is matched by id, so pausing one of several clocks names
+  // the step it was on.
+  {
+    const la = woSessions(a), lb = woSessions(b);
+    lb.forEach((x) => {
+      const was = la.find((y) => y.id === x.id);
+      if (!was) return;
+      if (was.runningSince && !x.runningSince) event(`clock:${x.id}`, `Paused the ${sessionJobsLabel(x)} clock at ${fmtDuration(sessionWallSec(x))}`);
+      else if (!was.runningSince && x.runningSince && Number(was.wallSec) === Number(x.wallSec)) event(`clock:${x.id}`, `Resumed the ${sessionJobsLabel(x)} clock`);
+    });
+  }
   const ca = a.clock || {}, cb = b.clock || {};
   if (!same(ca, cb)) {
-    if (sessionActive(ca) || sessionActive(cb)) {
-      if (sessionActive(ca) && sessionActive(cb) && ca.runningSince && !cb.runningSince) event("clock", `Paused the work clock at ${fmtDuration(sessionWallSec(cb))}`);
-      else if (sessionActive(ca) && sessionActive(cb) && !ca.runningSince && cb.runningSince) event("clock", "Resumed the work clock");
+    if (sessionActive(ca) || sessionActive(cb) || Array.isArray(b.clocks)) {
+      // Covered above, or the old clock moving over to the clock list.
     } else {
       const crewA = Number(ca.crew) || 1, crewB = Number(cb.crew) || 1;
       const banked = Number(cb.bankedManSec) || 0;
@@ -3521,7 +3648,7 @@ function workLogText(e) {
   const boards = Number(e.inboundBoards ?? e.rawBoards) || 0;
   return [
     `Logged work: ${step}`,
-    e.batchLabel && e.batchLabel !== step ? e.batchLabel : "",
+    e.timeOnly ? "time only" : e.batchLabel && e.batchLabel !== step ? e.batchLabel : "",
     secs ? `${Math.floor(secs / 3600)}h ${Math.floor((secs % 3600) / 60)}m` : "",
     boards ? `${num(boards)} boards in` : "",
   ].filter(Boolean).join(" · ");
@@ -3597,13 +3724,54 @@ function AssigneeTags({ names }) {
   );
 }
 
-function WorkOrderHistory({ wo, history, sortLog }) {
+/* The history keeps every change, but most of it is housekeeping: moving
+   a card on the board, retyping the title, ticking a step on a line,
+   printing. The short view shows what happened to the job itself (status,
+   dates, shipping, customer updates, work) and folds a status flipped and
+   flipped back within a few minutes into nothing. "Show every change"
+   still has it all. */
+const HISTORY_QUIET_FIELDS = new Set(["title", "number", "notes", "brand", "date", "starred", "dropShip", "shipTime", "assignees", "quote", "salesOrder", "clockCrew", "customerPO"]);
+const historyIsQuiet = (h) =>
+  HISTORY_QUIET_FIELDS.has(h.field)
+  || /^line:/.test(h.field || "")
+  || /^clock/.test(h.field || "")
+  || (h.field === "event" && /^(Moved on the board|Printed|Opened)/.test(h.label || ""));
+
+// Status changes made back to back are one move: Open, Sorting, Open
+// within ten minutes is nothing, and Open, Milling, Packed is just
+// Open to Packed.
+function foldStatusFlips(entries) {
+  const out = [];
+  let run = [];
+  const flush = () => {
+    if (!run.length) return;
+    const first = run[0], last = run[run.length - 1];
+    if (run.length === 1) out.push(first);
+    else if (first.from !== last.to) out.push({ ...last, from: first.from });
+    run = [];
+  };
+  entries.forEach((h) => {
+    if (h.field !== "status") { flush(); out.push(h); return; }
+    const prev = run[run.length - 1];
+    if (prev && (new Date(h.at) - new Date(prev.at)) < 10 * 60 * 1000) run.push(h);
+    else { flush(); run.push(h); }
+  });
+  flush();
+  return out;
+}
+
+function WorkOrderHistory({ wo, history, sortLog, team, onAddTeamMember, onUpdateSort, onLog }) {
   const [showAll, setShowAll] = useState(false);
+  const [everything, setEverything] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const mine = (history || []).filter((h) => h.woId === wo.id).slice().sort((x, y) => String(x.at).localeCompare(String(y.at)));
+  const changes = everything ? mine : foldStatusFlips(mine.filter((h) => !historyIsQuiet(h)));
+  const hidden = mine.length - changes.length;
   const rows = [
-    ...(history || []).filter((h) => h.woId === wo.id).map((h) => ({ key: h.id, at: h.at, by: h.by, text: historyText(h) })),
+    ...changes.map((h) => ({ key: h.id, at: h.at, by: h.by, text: historyText(h) })),
     ...(sortLog || []).filter((e) => e.workOrderId === wo.id).map((e) => ({
       key: `log-${e.id}`, at: e.startedAt || `${e.date}T12:00:00`, dateOnly: !e.startedAt,
-      by: e.by || (e.crew || []).join(" + "), text: workLogText(e), work: true,
+      by: e.by || (e.crew || []).join(" + "), text: workLogText(e), work: true, entry: e,
     })),
   ].sort((x, y) => new Date(y.at) - new Date(x.at));
   const when = (r) => {
@@ -3616,23 +3784,63 @@ function WorkOrderHistory({ wo, history, sortLog }) {
   const shown = showAll ? rows : rows.slice(0, 40);
   return (
     <div className="rounded-sm overflow-hidden mb-8" style={{ background: C.panel, border: `1px solid ${C.kraftDark}` }}>
-      <div className="px-4 py-3 flex items-center justify-between" style={{ borderBottom: `1px solid ${C.kraftDark}` }}>
+      <div className="px-4 py-3 flex items-center justify-between gap-2 flex-wrap" style={{ borderBottom: `1px solid ${C.kraftDark}` }}>
         <span className="flex items-center gap-1.5" style={{ fontWeight: 800 }}><Clock size={15} /> History</span>
-        <span style={{ fontFamily: MONO, fontSize: 11, color: C.faint }}>{rows.length} {rows.length === 1 ? "entry" : "entries"}</span>
+        <button onClick={() => setEverything(!everything)} className="text-xs underline" style={{ fontFamily: MONO, color: C.faint }}>
+          {everything ? "Show the short version" : `Show every change${hidden > 0 ? ` (${hidden} more)` : ""}`}
+        </button>
       </div>
       {rows.length === 0 ? (
         <div className="px-4 py-6 text-center text-sm" style={{ color: C.faint }}>Nothing recorded yet. Everything done to this order from now on shows up here.</div>
       ) : shown.map((r) => (
-        <div key={r.key} className="px-4 py-2 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-sm" style={{ borderBottom: `1px solid ${C.kraft}` }}>
-          <span style={{ fontFamily: MONO, fontSize: 11, color: C.faint, width: 120, flexShrink: 0 }}>{when(r)}</span>
-          <span style={{ fontWeight: 700, minWidth: 70 }}>{r.by || <span style={{ color: C.faint, fontWeight: 400 }}>no name set</span>}</span>
-          <span className="basis-full sm:basis-0 sm:flex-1 min-w-0" style={{ color: r.work ? C.moss : C.ink, overflowWrap: "anywhere" }}>{r.text}</span>
+        <div key={r.key} style={{ borderBottom: `1px solid ${C.kraft}` }}>
+          <div className="px-4 py-2 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-sm">
+            <span style={{ fontFamily: MONO, fontSize: 11, color: C.faint, width: 120, flexShrink: 0 }}>{when(r)}</span>
+            <span style={{ fontWeight: 700, minWidth: 70 }}>{r.by || <span style={{ color: C.faint, fontWeight: 400 }}>no name set</span>}</span>
+            <span className="basis-full sm:basis-0 sm:flex-1 min-w-0" style={{ color: r.work ? C.moss : C.ink, overflowWrap: "anywhere" }}>{r.text}</span>
+            {r.work && onUpdateSort && editing !== r.key && (
+              <button onClick={() => setEditing(r.key)} title="Edit time" className="opacity-60 hover:opacity-100 flex items-center gap-1 text-xs" style={{ fontFamily: MONO }}>
+                <Pencil size={12} /> time
+              </button>
+            )}
+          </div>
+          {editing === r.key && (
+            <WorkTimeEditor
+              entry={r.entry} team={team} onAddTeamMember={onAddTeamMember}
+              onSave={(patch) => {
+                const was = Number(r.entry.seconds) || 0;
+                onUpdateSort(r.entry, { ...r.entry, ...patch });
+                if (was !== patch.seconds) onLog?.(`Changed logged ${stepLabel(r.entry.step || "sorting")} time from ${fmtDuration(was)} to ${fmtDuration(patch.seconds)}`);
+                setEditing(null);
+              }}
+              onCancel={() => setEditing(null)}
+            />
+          )}
         </div>
       ))}
       {!showAll && rows.length > shown.length && (
         <div className="p-3"><Btn onClick={() => setShowAll(true)}>Show all {rows.length}</Btn></div>
       )}
       <div className="px-4 py-2 text-xs" style={{ color: C.faint }}>Changes are recorded from Sep 15, 2026 on. Work logs go back further.</div>
+    </div>
+  );
+}
+
+// Fix the time and who on a logged piece of work, right from the order's
+// history. Boards and stock stay as they were logged.
+function WorkTimeEditor({ entry, team, onAddTeamMember, onSave, onCancel }) {
+  const [crew, setCrew] = useState(entry.crew?.length ? entry.crew : (entry.by ? entry.by.split(" + ").filter(Boolean) : []));
+  return (
+    <div className="px-4 pb-3">
+      <div className="rounded-sm p-3" style={{ background: C.paper, border: `1px solid ${C.kraft}` }}>
+        <div className="text-xs mb-1" style={{ color: C.faint, fontFamily: MONO }}>WHO</div>
+        <CrewSelect team={team || []} crew={crew} onChange={setCrew} onAddMember={onAddTeamMember} />
+        <div className="text-xs mt-3 mb-1" style={{ color: C.faint, fontFamily: MONO }}>HOW LONG</div>
+        <TimeEdit
+          seconds={Number(entry.seconds) || 0} saveLabel="Save" onCancel={onCancel}
+          onSave={(sec) => onSave({ seconds: sec, crew, by: crew.join(" + ") })}
+        />
+      </div>
     </div>
   );
 }
@@ -4276,7 +4484,7 @@ function ShippingPanel({ wo, customer, products, onChange }) {
   );
 }
 
-function WorkOrderDetail({ me, onCreateProduct, wo, customers, products, goals, sortLog, history, onLog, updates, sender, onCustomerUpdate, onScheduleMe, onChange, onDelete, onBack, team, whoWorking, setWhoWorking, onAddTeamMember, onUpdateCustomerSpec, onStopAndLog, runs = [], workOrders = [] }) {
+function WorkOrderDetail({ me, onCreateProduct, wo, customers, products, goals, sortLog, history, onLog, updates, sender, onCustomerUpdate, onScheduleMe, onChange, onDelete, onBack, team, whoWorking, setWhoWorking, onAddTeamMember, onUpdateCustomerSpec, onStopAndLog, onUpdateSort, runs = [], workOrders = [] }) {
   const customer = customers.find((c) => c.id === wo.customerId);
   const update = (patch) => onChange({ ...wo, ...patch });
   const [bolOpen, setBolOpen] = useState(false);
@@ -4285,7 +4493,7 @@ function WorkOrderDetail({ me, onCreateProduct, wo, customers, products, goals, 
   const [slipOpen, setSlipOpen] = useState(false);
   const [printLabels, setPrintLabels] = useState(null);
   const [startWorkOpen, setStartWorkOpen] = useState(false);
-  const session = useWorkSession({ target: wo, kind: "wo", onClockChange: (clock) => onChange({ ...wo, clock }), onStopAndLog, onEvent: onLog });
+  const session = useWorkSession({ target: wo, kind: "wo", onSessionsChange: (patch) => onChange({ ...wo, ...patch }), onStopAndLog, onEvent: onLog });
   const openRunsFor = (lineId) => runs.filter((r) => r.status !== "done" && (r.lines || []).some((rl) => rl.woId === wo.id && rl.lineId === lineId));
   const labelCount = printLabels?.length || 0;
   const labelsText = `${labelCount} pallet label${labelCount === 1 ? "" : "s"}`;
@@ -4668,7 +4876,7 @@ function WorkOrderDetail({ me, onCreateProduct, wo, customers, products, goals, 
         {onScheduleMe && <Btn onClick={() => onScheduleMe(wo.id)}><CalendarDays size={14} /> Put me on this job</Btn>}
         <Btn onClick={onDelete}><Trash2 size={14} /> Delete work order</Btn>
       </div>
-      <WorkOrderHistory wo={wo} history={history} sortLog={sortLog} />
+      <WorkOrderHistory wo={wo} history={history} sortLog={sortLog} team={team} onAddTeamMember={onAddTeamMember} onUpdateSort={onUpdateSort} onLog={onLog} />
       {woPrintOpen && <WorkOrderPrintView wo={wo} customer={customer} products={products} onClose={() => setWoPrintOpen(false)} />}
       {slipOpen && <PackingSlipPrintView wo={wo} customer={customer} products={products} onClose={() => setSlipOpen(false)} />}
       {bolOpen && <BOLModal wo={wo} customer={customer} products={products} onSave={(bol) => update({ bol: { ...(wo.bol || {}), ...bol } })} onClose={() => setBolOpen(false)} />}
@@ -8347,7 +8555,7 @@ function RunBuilder({ init, candidates, onCreate, onClose }) {
 function RunDetail({ run, onChange, onDelete, onBack, workOrders, products, candidates, sortLog, goals, team, onAddTeamMember, onOpenWO, onStopAndLog, onFinish, onReopen }) {
   const [startOpen, setStartOpen] = useState(false);
   const [adding, setAdding] = useState(false);
-  const session = useWorkSession({ target: run, kind: "run", onClockChange: (clock) => onChange({ ...run, clock }), onStopAndLog });
+  const session = useWorkSession({ target: run, kind: "run", onSessionsChange: (patch) => onChange({ ...run, ...patch }), onStopAndLog });
   const items = runLines(run, workOrders, products);
   const missing = (run.lines || []).length - items.length;
   const sf = runSF(run, workOrders);
@@ -8443,14 +8651,17 @@ function RunDetail({ run, onChange, onDelete, onBack, workOrders, products, cand
 }
 
 // The board count form, full screen over whatever tab you're on.
-function LogOverlay({ job, queued, onClose, children }) {
+function LogOverlay({ job, queued, onClose, onTimeOnly, children }) {
   useBackLayer(true, onClose);
+  const [secs, setSecs] = useState(Number(job.seconds) || 0);
+  const [editing, setEditing] = useState(false);
+  useEffect(() => { setSecs(Number(job.seconds) || 0); setEditing(false); }, [job.nonce]);
   return (
     <div className="fixed inset-0 z-40 overflow-auto p-3 sm:p-6" style={{ background: C.paper }}>
       <div className="max-w-2xl mx-auto">
         <div className="flex items-start justify-between mb-3 gap-2">
           <div>
-            <div style={{ fontWeight: 800, fontSize: 18 }}>Count the boards: {stepLabel(job.step)}</div>
+            <div style={{ fontWeight: 800, fontSize: 18 }}>Log the work: {stepLabel(job.step)}</div>
             <div style={{ fontFamily: MONO, fontSize: 12, color: C.faint }}>
               {job.label || (job.step === "sorting" ? "Scanned unit" : "")}
               {queued.length ? ` · then ${queued.map((q) => stepLabel(q.step)).join(", ")}` : ""}
@@ -8458,6 +8669,28 @@ function LogOverlay({ job, queued, onClose, children }) {
           </div>
           <CloseBtn onClose={onClose} />
         </div>
+        {/* Counting boards is optional. The time still counts toward the
+            order and the crew's hours; stock just doesn't move. */}
+        {job.fromClock && onTimeOnly && (
+          <div className="rounded-sm p-4 mb-4" style={{ background: C.panel, border: `2px solid ${C.moss}` }}>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <div style={{ fontWeight: 800 }}>Just log the time</div>
+                <div className="text-xs" style={{ color: C.faint }}>No board count needed. Inventory stays as it is.</div>
+              </div>
+              <div style={{ fontFamily: MONO, fontSize: 22, fontWeight: 800 }}>{fmtDuration(secs)}</div>
+            </div>
+            {editing ? (
+              <div className="mt-3"><TimeEdit seconds={secs} onSave={(v) => { setSecs(v); setEditing(false); }} onCancel={() => setEditing(false)} /></div>
+            ) : (
+              <div className="mt-3 flex gap-2 flex-wrap">
+                <Btn kind="moss" big onClick={() => onTimeOnly(secs)}><Check size={16} /> Log {fmtDuration(secs)} of {stepLabel(job.step)}</Btn>
+                <Btn onClick={() => setEditing(true)}><Clock size={13} /> Edit time</Btn>
+              </div>
+            )}
+            <div className="mt-3 text-xs" style={{ color: C.faint }}>Or count the boards below if this batch moved stock.</div>
+          </div>
+        )}
         {children}
       </div>
     </div>
@@ -8538,7 +8771,7 @@ function RunsTab({ runs, onRunsChange, workOrders, onWorkOrdersChange, products,
     const sf = runSF(r, workOrders);
     const n = new Set(runLines(r, workOrders).map((x) => x.wo.id)).size;
     return (
-      <button key={r.id} onClick={() => setActiveId(r.id)} className="text-left rounded-sm p-3 hover:opacity-90" style={{ background: C.panel, border: `1px solid ${sessionActive(r.clock) ? C.moss : C.kraftDark}` }}>
+      <button key={r.id} onClick={() => setActiveId(r.id)} className="text-left rounded-sm p-3 hover:opacity-90" style={{ background: C.panel, border: `1px solid ${woSessions(r).length ? C.moss : C.kraftDark}` }}>
         <div style={{ fontWeight: 800, fontSize: 16 }}>{runTitle(r.step, r.groupLabel)}</div>
         <div style={{ fontFamily: MONO, fontSize: 11, color: C.faint }}>
           {r.number} · {fmtConv(sf)} SF · {n} order{n === 1 ? "" : "s"}{r.status === "done" ? ` · done ${shortDate(r.doneAt)}` : ""}
@@ -10853,7 +11086,7 @@ function ReportsTab({ sortLog, shifts, products, units, purchaseOrders, supplier
   const Throughput = () => {
     const steps = step === "all" ? PROCESS_STEPS.map((p) => p.id) : [step];
     const rows = steps.map((id) => {
-      const rs = logRows.filter((e) => logStep(e) === id && Number(e.seconds) > 0);
+      const rs = logRows.filter((e) => logStep(e) === id && Number(e.seconds) > 0 && !e.timeOnly);
       const boards = rs.reduce((s, e) => s + logBoardsIn(e), 0);
       const secs = rs.reduce((s, e) => s + (Number(e.seconds) || 0), 0);
       const rate = secs > 0 ? boards / (secs / 3600) : 0;
@@ -10936,13 +11169,15 @@ function ReportsTab({ sortLog, shifts, products, units, purchaseOrders, supplier
     const by = {};
     logRows.forEach((e) => {
       const k = e.by || "Unattributed";
-      const b = (by[k] = by[k] || { boards: 0, seconds: 0, batches: 0, waste: 0 });
+      const b = (by[k] = by[k] || { boards: 0, seconds: 0, countedSec: 0, batches: 0, waste: 0 });
       b.boards += logBoardsIn(e); b.seconds += Number(e.seconds) || 0; b.batches += 1; b.waste += logWaste(e);
+      // Hours include time-only logs; the board rate only uses counted ones.
+      if (!e.timeOnly) b.countedSec += Number(e.seconds) || 0;
     });
-    const rows = Object.entries(by).map(([name, b]) => ({ name, ...b, rate: b.seconds > 0 ? b.boards / (b.seconds / 3600) : 0 }))
+    const rows = Object.entries(by).map(([name, b]) => ({ name, ...b, rate: b.countedSec > 0 ? b.boards / (b.countedSec / 3600) : 0 }))
       .sort((a, b) => b.rate - a.rate);
     const head = ["Person", "Batches", "Boards", "Hours", "Bd/hr", "Waste"];
-    const body = rows.map((r) => [r.name, num(r.batches), num(r.boards), hoursDecimal(r.seconds).toFixed(2), r.seconds > 0 ? num(r.rate, 0) : "—", num(r.waste)]);
+    const body = rows.map((r) => [r.name, num(r.batches), num(r.boards), hoursDecimal(r.seconds).toFixed(2), r.countedSec > 0 ? num(r.rate, 0) : "—", num(r.waste)]);
     return (
       <ReportShell title="Person productivity" subtitle={`${rangeLabel}${step === "all" ? " · all work types" : ` · ${stepName(step)} only`}`}
         empty={rows.length ? null : "Nothing logged in this range."}>
@@ -11607,6 +11842,24 @@ export default function App() {
     setWorkQueue(rest);
   };
   const closeLog = () => { setLogJob(null); setWorkQueue([]); setJumpToUnitId(null); };
+
+  // Time without a board count: it counts toward the order's hours, the
+  // step and the crew, and leaves inventory alone.
+  const logTimeOnly = (seconds) => {
+    if (!logJob) return;
+    const wo = workOrders.find((w) => w.id === logJob.workOrderId);
+    const crew = logJob.crew || [];
+    const entry = {
+      id: uid(), date: today(), by: crew.join(" + "), crew, step: logJob.step,
+      batchLabel: `${stepLabel(logJob.step)}, time only`, timeOnly: true,
+      workOrderId: logJob.workOrderId || "", workOrderNumber: wo?.number || "",
+      seconds: Math.max(0, Math.round(Number(seconds) || 0)),
+      startedAt: new Date().toISOString(),
+      ...(logJob.runId ? { runId: logJob.runId, runNumber: logJob.runNumber || "" } : {}),
+    };
+    setSortLog([entry, ...sortLog]);
+    advanceQueue();
+  };
 
   /* ---- Storage sync ------------------------------------------------
      Collections are pulled and pushed through one table, so a tab that
@@ -12532,7 +12785,7 @@ export default function App() {
               onChange={updateWO} onDelete={() => deleteWO(activeWO.id)} onBack={() => setActiveWOId(null)}
               team={team} whoWorking={whoWorking} setWhoWorking={setWhoWorking} onAddTeamMember={addTeamMember}
               onUpdateCustomerSpec={(customerId, patch) => setCustomers(customers.map((c) => (c.id === customerId ? { ...c, spec: { ...c.spec, ...patch } } : c)))}
-              onStopAndLog={startWork} runs={runs} workOrders={workOrders}
+              onStopAndLog={startWork} onUpdateSort={updateSortEntry} runs={runs} workOrders={workOrders}
             />
           ) : (
             <WorkOrderBoard workOrders={workOrders} customers={customers} products={products} goals={goals} onOpen={(id) => setActiveWOId(id)} onNew={newWorkOrder} onImport={() => setImportOpen(true)} onPushThrough={pushWOThrough}
@@ -12597,7 +12850,7 @@ export default function App() {
         )}
 
         {logJob && (
-          <LogOverlay job={logJob} queued={workQueue} onClose={closeLog}>
+          <LogOverlay job={logJob} queued={workQueue} onClose={closeLog} onTimeOnly={logTimeOnly}>
             {(() => {
               const formProps = {
                 products, onProductsChange: (v) => setProductsLogged(v, { reason: "work", by: whoWorking }),
