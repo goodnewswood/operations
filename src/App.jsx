@@ -1525,6 +1525,8 @@ const ACTIVE_WO_STATUSES = ["not_started", "sorting", "milling"];
 // Shipped orders stay in the Active view for this long, so the crew can
 // still see what just went out, then archive themselves.
 const SHIPPED_STAYS_DAYS = 10;
+// The board's Shipped column shows only this many, newest first.
+const SHIPPED_ON_BOARD = 12;
 // When it shipped. Orders from before we stamped a real ship time count
 // from their planned ship date instead, so they age off too.
 function woShippedOn(w) {
@@ -2251,7 +2253,7 @@ const byBoardRank = (a, b) => {
    Cards lead with the job title. The WO number stays on each card as a
    hidden element (hovering shows it): it's a filing number, not what
    anyone reads the board by. */
-function WorkOrderKanban({ workOrders, products, goals, onOpen, onMove, onToggleStar }) {
+function WorkOrderKanban({ workOrders, products, goals, onOpen, onMove, onToggleStar, shippedCap = SHIPPED_ON_BOARD }) {
   const [draggedId, setDraggedId] = useState(null);
   // Tap a card to pick it up, then drag it or use the stage buttons. Tap
   // it again to open it. A card that isn't picked up never moves, so
@@ -2380,7 +2382,13 @@ function WorkOrderKanban({ workOrders, products, goals, onOpen, onMove, onToggle
     <div ref={stripRef} className="relative flex gap-3 overflow-x-auto pb-2"
       onClick={(e) => { if (!e.target.closest?.("[data-wo-card]")) setSelectedId(null); }}>
       {STATUS_FLOW.map((status) => {
-        const col = workOrders.filter((w) => (w.status || "not_started") === status);
+        const all = workOrders.filter((w) => (w.status || "not_started") === status);
+        // Shipped reads newest first, whatever the board's sort, so the job
+        // that just went out lands on top. Active shows only the last 12.
+        const col = status === "shipped"
+          ? all.slice().sort((a, b) => (woShippedOn(b) || 0) - (woShippedOn(a) || 0)).slice(0, shippedCap)
+          : all;
+        const moreShipped = status === "shipped" ? all.length - col.length : 0;
         const others = col.filter((w) => w.id !== draggedId);
         const isOver = drop?.status === status;
         const color = STATUS_COLOR[status];
@@ -2400,7 +2408,7 @@ function WorkOrderKanban({ workOrders, products, goals, onOpen, onMove, onToggle
               <span style={{ fontFamily: MONO, fontSize: 11, letterSpacing: "0.06em", color: C.faint }}>
                 {STATUS_LABEL[status].toUpperCase()}
               </span>
-              <span style={{ fontFamily: MONO, fontSize: 12, fontWeight: 800 }}>{col.length}</span>
+              <span style={{ fontFamily: MONO, fontSize: 12, fontWeight: 800 }}>{all.length}</span>
             </div>
             <div className="p-2 space-y-2">
               {col.length === 0 && <div className="text-center py-4 text-xs" style={{ color: C.faint }}>—</div>}
@@ -2487,6 +2495,11 @@ function WorkOrderKanban({ workOrders, products, goals, onOpen, onMove, onToggle
                   </div>
                 );
               })}
+              {moreShipped > 0 && (
+                <div className="text-center py-2 text-xs" style={{ fontFamily: MONO, color: C.faint }}>
+                  + {moreShipped} older shipped. Pick All to see them.
+                </div>
+              )}
             </div>
           </div>
         );
@@ -2603,6 +2616,7 @@ function WorkOrderBoard({ workOrders, customers, products, goals, onOpen, onNew,
       {view === "board" && (
         <WorkOrderKanban
           workOrders={shown} products={products} goals={goals} onOpen={onOpen} onToggleStar={onToggleStar}
+          shippedCap={filter === "active" ? SHIPPED_ON_BOARD : Infinity}
           onMove={(id, status, ids) => { onMove(id, status, ids); setSort("manual"); }}
         />
       )}
