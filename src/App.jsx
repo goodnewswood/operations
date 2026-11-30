@@ -8697,6 +8697,182 @@ function LogOverlay({ job, queued, onClose, onTimeOnly, children }) {
   );
 }
 
+/* A phone that has had the app open since before an update keeps running
+   the old version until it reloads, so the crew can be looking at
+   screens that don't match what everyone else has. This checks for a
+   newer version every few minutes and whenever the app comes back to the
+   front, and offers a one-tap update. */
+function useNewVersion() {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    const mine = document.querySelector('script[type="module"][src*="/assets/"]')?.getAttribute("src");
+    if (!mine) return; // local dev, nothing to compare
+    let stopped = false;
+    const check = async () => {
+      try {
+        const html = await (await fetch(`/?v=${Date.now()}`, { cache: "no-store" })).text();
+        const live = /<script[^>]+type="module"[^>]+src="([^"]+)"/.exec(html)?.[1];
+        if (!stopped && live && live !== mine) setReady(true);
+      } catch { /* offline: try again later */ }
+    };
+    const t = setInterval(check, 5 * 60 * 1000);
+    const onVis = () => { if (document.visibilityState === "visible") check(); };
+    document.addEventListener("visibilitychange", onVis);
+    return () => { stopped = true; clearInterval(t); document.removeEventListener("visibilitychange", onVis); };
+  }, []);
+  return ready;
+}
+function NewVersionBar() {
+  const ready = useNewVersion();
+  if (!ready) return null;
+  return (
+    <button onClick={() => window.location.reload()} className="fixed left-1/2 -translate-x-1/2 bottom-4 z-50 px-4 py-3 rounded-sm shadow-lg"
+      style={{ background: C.moss, color: "#fff", fontWeight: 800, fontSize: 14 }}>
+      The app was updated. Tap here to load the new version.
+    </button>
+  );
+}
+
+/* ---------------- Work log ----------------
+   Every piece of work that's been logged, newest first, in one place:
+   who, which step, which order, how long, how many boards. Any entry can
+   be fixed (time, crew, step, order, counts) or deleted, and time that
+   never got clocked can be added by hand. */
+function WorkLogView({ sortLog, products, workOrders, team, onAddTeamMember, onProductsChange, onUpdateSort, onDeleteSort, onAddEntry, onOpenWO }) {
+  const [from, setFrom] = useState(addDays(today(), -14));
+  const [to, setTo] = useState(today());
+  const [person, setPerson] = useState("");
+  const [step, setStep] = useState("");
+  const [editing, setEditing] = useState(null);
+  const [adding, setAdding] = useState(false);
+  const [limit, setLimit] = useState(60);
+  const people = [...new Set((sortLog || []).flatMap((e) => (e.crew?.length ? e.crew : String(e.by || "").split(" + ")).filter(Boolean)))].sort();
+  const rows = (sortLog || [])
+    .filter((e) => (!from || (e.date || "") >= from) && (!to || (e.date || "") <= to))
+    .filter((e) => !step || logStep(e) === step)
+    .filter((e) => !person || (e.crew?.length ? e.crew : String(e.by || "").split(" + ")).includes(person))
+    .slice().sort(byNewest);
+  const totalSec = rows.reduce((a, e) => a + (Number(e.seconds) > 0 ? entryManSec(e) : 0), 0);
+  const woOf = (e) => workOrders.find((w) => w.id === e.workOrderId);
+  const sel = { ...inputStyle, padding: "6px 8px", fontSize: 13 };
+
+  return (
+    <div>
+      <div className="flex flex-wrap items-end gap-2 mb-3">
+        <Btn kind="primary" onClick={() => setAdding(true)}><Plus size={14} /> Add work by hand</Btn>
+        <Field label="From" w={140}><input type="date" style={sel} value={from} onChange={(e) => setFrom(e.target.value)} /></Field>
+        <Field label="To" w={140}><input type="date" style={sel} value={to} onChange={(e) => setTo(e.target.value)} /></Field>
+        <Field label="Who" w={130}>
+          <select style={sel} value={person} onChange={(e) => setPerson(e.target.value)}>
+            <option value="">Everyone</option>
+            {people.map((n) => <option key={n} value={n}>{n}</option>)}
+          </select>
+        </Field>
+        <Field label="Step" w={130}>
+          <select style={sel} value={step} onChange={(e) => setStep(e.target.value)}>
+            <option value="">All steps</option>
+            {PROCESS_STEPS.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
+          </select>
+        </Field>
+      </div>
+      <div className="mb-2" style={{ fontFamily: MONO, fontSize: 12, color: C.faint }}>
+        {rows.length} {rows.length === 1 ? "entry" : "entries"} · {fmtManHours(totalSec)} man-hrs
+      </div>
+      <div className="rounded-sm overflow-hidden" style={{ background: C.panel, border: `1px solid ${C.kraftDark}` }}>
+        {rows.length === 0 ? (
+          <div className="px-4 py-8 text-center text-sm" style={{ color: C.faint }}>No work logged in this range.</div>
+        ) : rows.slice(0, limit).map((e) => {
+          const wo = woOf(e);
+          const secs = Number(e.seconds) || 0;
+          const bIn = logBoardsIn(e), bOut = logBoardsOut(e);
+          return (
+            <div key={e.id} className="px-4 py-2 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-sm" style={{ borderBottom: `1px solid ${C.kraft}` }}>
+              <span style={{ fontFamily: MONO, fontSize: 11, color: C.faint, width: 84, flexShrink: 0 }}>{e.date}</span>
+              <span style={{ fontWeight: 700, minWidth: 90 }}>{e.by || (e.crew || []).join(" + ") || "no name"}</span>
+              <span style={{ minWidth: 70 }}>{stepLabel(logStep(e))}</span>
+              <span style={{ fontFamily: MONO, fontWeight: 800, minWidth: 60 }}>{secs ? fmtDuration(secs).slice(0, 5) : "no time"}</span>
+              <span className="basis-full sm:basis-0 sm:flex-1 min-w-0" style={{ color: C.faint, fontSize: 12 }}>
+                {wo ? <button className="underline" onClick={() => onOpenWO(wo.id)}>{woTitle(wo) || wo.number}</button> : (e.workOrderNumber || e.runNumber || "not tied to an order")}
+                {e.timeOnly ? " · time only" : bIn || bOut ? ` · ${num(bIn)} in → ${num(bOut)} out` : ""}
+                {e.description ? ` · ${e.description}` : ""}
+              </span>
+              <span className="flex items-center gap-2 shrink-0">
+                <button onClick={() => setEditing(e)} title="Edit" className="opacity-60 hover:opacity-100"><Pencil size={14} /></button>
+                <button onClick={() => { if (window.confirm(`Delete this ${stepLabel(logStep(e))} entry (${e.by || "no name"}, ${e.date})?${bIn || bOut ? " Its board counts come back out of inventory." : ""}`)) onDeleteSort(e); }} title="Delete" className="opacity-60 hover:opacity-100"><Trash2 size={14} /></button>
+              </span>
+            </div>
+          );
+        })}
+      </div>
+      {rows.length > limit && <div className="mt-3"><Btn onClick={() => setLimit(rows.length)}>Show all {rows.length}</Btn></div>}
+
+      {editing && (
+        <EditLogModal
+          entry={editing} products={products} workOrders={workOrders}
+          team={team} onAddTeamMember={onAddTeamMember} onProductsChange={onProductsChange}
+          onSave={(updated) => { onUpdateSort(editing, updated); setEditing(null); }}
+          onClose={() => setEditing(null)}
+        />
+      )}
+      {adding && (
+        <AddWorkModal team={team} onAddTeamMember={onAddTeamMember} workOrders={workOrders}
+          onSave={(entry) => { onAddEntry(entry); setAdding(false); }} onClose={() => setAdding(false)} />
+      )}
+    </div>
+  );
+}
+
+// Time that was worked but never clocked: who, what step, which order,
+// what day, how long. No boards, so inventory doesn't move.
+function AddWorkModal({ team, onAddTeamMember, workOrders, onSave, onClose }) {
+  useBackLayer(true, onClose);
+  const [crew, setCrew] = useState([]);
+  const [step, setStep] = useState("");
+  const [woId, setWoId] = useState("");
+  const [date, setDate] = useState(today());
+  const [secs, setSecs] = useState(0);
+  const open = workOrders.filter((w) => !w.archived && (ACTIVE_WO_STATUSES.includes(w.status) || w.status === "packed" || (w.status === "shipped" && shippedRecently(w))));
+  const ok = crew.length && step && secs > 0;
+  return (
+    <div className="fixed inset-0 z-50 overflow-auto p-4" style={{ background: "rgba(34,29,25,0.6)" }}>
+      <div className="rounded-sm p-5 w-full max-w-lg mx-auto my-8" style={{ background: C.panel }}>
+        <div className="flex items-center justify-between mb-3">
+          <div style={{ fontWeight: 800, fontSize: 16 }}>Add work by hand</div>
+          <CloseBtn onClose={onClose} />
+        </div>
+        <Field label="Who" required><CrewSelect team={team} crew={crew} onChange={setCrew} onAddMember={onAddTeamMember} /></Field>
+        <Field label="Step" required>
+          <select style={{ ...inputStyle, marginTop: 6 }} value={step} onChange={(e) => setStep(e.target.value)}>
+            <option value="">Pick a step</option>
+            {PROCESS_STEPS.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
+          </select>
+        </Field>
+        <Field label="Work order">
+          <select style={{ ...inputStyle, marginTop: 6 }} value={woId} onChange={(e) => setWoId(e.target.value)}>
+            <option value="">Not tied to an order</option>
+            {open.map((w) => <option key={w.id} value={w.id}>{woPickLabel(w)}</option>)}
+          </select>
+        </Field>
+        <Field label="Day"><input type="date" style={{ ...inputStyle, marginTop: 6 }} value={date} onChange={(e) => setDate(e.target.value)} /></Field>
+        <div className="mt-3 text-xs mb-1" style={{ color: C.faint, fontFamily: MONO }}>HOW LONG {secs > 0 ? `· ${fmtDuration(secs)}` : ""}</div>
+        <TimeEdit seconds={secs} saveLabel="Set" onSave={setSecs} />
+        <div className="mt-4">
+          <Btn kind="primary" big disabled={!ok} onClick={() => {
+            const wo = workOrders.find((w) => w.id === woId);
+            onSave({
+              id: uid(), date, by: crew.join(" + "), crew, step,
+              batchLabel: `${stepLabel(step)}, time only`, timeOnly: true,
+              workOrderId: woId, workOrderNumber: wo?.number || "",
+              seconds: secs, startedAt: `${date}T12:00:00`,
+            });
+          }}><Check size={16} /> Add {secs > 0 ? fmtDuration(secs) : "work"}</Btn>
+          {!ok && <div className="mt-2 text-xs" style={{ color: C.warn }}>Pick who, the step, and set how long (press Set).</div>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function RunsTab({ runs, onRunsChange, workOrders, onWorkOrdersChange, products, sortLog, goals, team, onAddTeamMember, me, onOpenWO, onStopAndLog, onWOEvent }) {
   const [activeId, setActiveId] = useState(null);
   const [builder, setBuilder] = useState(null);
@@ -12535,7 +12711,7 @@ export default function App() {
   const tabs = [
     { id: "dashboard", label: "Dashboard", short: "Home", icon: LayoutGrid },
     { id: "week", label: "My Week", short: "Week", icon: ListChecks },
-    { id: "work", label: "Runs", short: "Runs", icon: Scissors },
+    { id: "work", label: "Runs & Work", short: "Work", icon: Scissors },
     { id: "orders", label: "Orders", short: "Orders", icon: ClipboardList },
     { id: "inventory", label: "Inventory", short: "Stock", icon: Boxes },
     { id: "contacts", label: "Contacts", short: "People", icon: Users },
@@ -12546,6 +12722,7 @@ export default function App() {
   ];
 
   const [ordersSubTab, setOrdersSubTab] = useState("workorders");
+  const [workSubTab, setWorkSubTab] = useState("runs");
   const [contactsSubTab, setContactsSubTab] = useState("customers");
   const [navMenuOpen, setNavMenuOpen] = useState(false);
 
@@ -12625,6 +12802,7 @@ export default function App() {
   return (
     <div className="min-h-screen" style={{ background: C.paper, color: C.ink, fontFamily: "'Helvetica Neue', Helvetica, Arial, sans-serif" }}>
       <ShipCascade />
+      <NewVersionBar />
       <header style={{ background: C.ink, color: "#fff" }}>
         <div className="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-baseline gap-3">
@@ -12839,6 +13017,29 @@ export default function App() {
         )}
 
         {tab === "work" && (
+          <div className="flex gap-2 mb-4">
+            {[["runs", "Runs"], ["log", "Work log"]].map(([id, label]) => (
+              <button key={id} onClick={() => setWorkSubTab(id)} className="px-3 py-1.5 rounded-sm text-xs"
+                style={{ fontFamily: MONO, background: workSubTab === id ? C.ink : "transparent", color: workSubTab === id ? "#fff" : C.faint, border: `1px solid ${workSubTab === id ? C.ink : C.kraftDark}` }}>
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+        {tab === "work" && workSubTab === "log" && (
+          <WorkLogView
+            sortLog={sortLog} products={products} workOrders={workOrders}
+            team={team} onAddTeamMember={addTeamMember}
+            onProductsChange={(v) => setProductsLogged(v, { reason: "work", by: whoWorking })}
+            onUpdateSort={updateSortEntry} onDeleteSort={deleteSortEntry}
+            onAddEntry={(entry) => {
+              setSortLog([entry, ...sortLog]);
+              if (entry.workOrderId) logWOEvent(entry.workOrderId, `Added ${fmtDuration(entry.seconds)} of ${stepLabel(entry.step)} by hand (${entry.by})`);
+            }}
+            onOpenWO={(id) => { setActiveWOId(id); goTab("orders"); setOrdersSubTab("workorders"); }}
+          />
+        )}
+        {tab === "work" && workSubTab === "runs" && (
           <RunsTab
             runs={runs} onRunsChange={setRuns}
             workOrders={workOrders} onWorkOrdersChange={setWorkOrders}
