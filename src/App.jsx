@@ -2253,7 +2253,7 @@ const byBoardRank = (a, b) => {
    Cards lead with the job title. The WO number stays on each card as a
    hidden element (hovering shows it): it's a filing number, not what
    anyone reads the board by. */
-function WorkOrderKanban({ workOrders, products, goals, onOpen, onMove, onToggleStar, shippedCap = SHIPPED_ON_BOARD }) {
+function WorkOrderKanban({ workOrders, products, goals, onOpen, onMove, onToggleStar, shippedCap = SHIPPED_ON_BOARD, shipWarning }) {
   const [draggedId, setDraggedId] = useState(null);
   // Tap a card to pick it up, then drag it or use the stage buttons. Tap
   // it again to open it. A card that isn't picked up never moves, so
@@ -2464,6 +2464,13 @@ function WorkOrderKanban({ workOrders, products, goals, onOpen, onMove, onToggle
                     )}
                     <AssigneeTags names={w.assignees} />
                     <ClockBadge wo={w} goals={goals} />
+                    {/* Packed and ready is when someone reaches for a label,
+                        so the warning sits right on the card. */}
+                    {shipWarning?.(w) && (
+                      <div className="mt-1 px-1.5 py-0.5 rounded-sm" style={{ background: C.redwood, color: "#fff", fontFamily: MONO, fontSize: 10, fontWeight: 800 }}>
+                        {/labels/.test(shipWarning(w)) ? "WAITING ON LABELS" : "NO SHIP-TO ADDRESS"}
+                      </div>
+                    )}
                     {selectedId === w.id && (() => {
                       const at = STATUS_FLOW.indexOf(status);
                       const prev = STATUS_FLOW[at - 1], next = STATUS_FLOW[at + 1];
@@ -2617,6 +2624,7 @@ function WorkOrderBoard({ workOrders, customers, products, goals, onOpen, onNew,
         <WorkOrderKanban
           workOrders={shown} products={products} goals={goals} onOpen={onOpen} onToggleStar={onToggleStar}
           shippedCap={filter === "active" ? SHIPPED_ON_BOARD : Infinity}
+          shipWarning={(w) => (w.status === "packed" || w.status === "milling" ? shipBlock(w, customers.find((c) => c.id === w.customerId)) : "")}
           onMove={(id, status, ids) => { onMove(id, status, ids); setSort("manual"); }}
         />
       )}
@@ -4176,7 +4184,37 @@ function trackingLink(s) {
 
 // Where the box is going, in Shippo's shape. On a drop ship it's the end
 // customer, never the distributor.
+/* Some customers never get the boxes themselves. Huasna sells to its own
+   customers, and their orders go to that person, not to Jethro in Arroyo
+   Grande. Two settings on the customer cover it:
+   - shipsToEndCustomer: nothing ships to this customer's own address
+     unless an order is marked as going to them (a truckload, a pickup).
+   - labelsFromCustomer: they make the labels. We send the box sizes and
+     weights, they send labels back, and an order can't be marked shipped
+     until its tracking numbers are on it.
+   Without these, an order with no ship-to quietly used the customer's
+   own address, which is how Imhof and Lantz went to Jethro. */
+const neverShipToCustomer = (c) => !!(c?.shipsToEndCustomer || c?.labelsFromCustomer);
+const hasFullShipTo = (wo) => isDropShip(wo) && !!(wo.shipTo?.address && wo.shipTo?.city && wo.shipTo?.zip);
+const hasTracking = (wo) => (wo.shipments || []).some((s) => s.trackingNumber);
+function shipBlock(wo, customer) {
+  if (!customer || wo.goesToCustomer || !neverShipToCustomer(customer)) return "";
+  const who = customer.company || "This customer";
+  const person = customer.contact ? customer.contact.split(" ")[0] : who;
+  if (customer.labelsFromCustomer && !hasTracking(wo)) {
+    return `${who} orders go to their customer, not to ${who}. ${person} sends us the shipping labels: send ${person} the box sizes and weights, then add the tracking numbers from his labels here before this ships.`;
+  }
+  if (!hasFullShipTo(wo) && !hasTracking(wo)) {
+    return `${who} orders go to their customer, never to ${who}'s own address. Tick Drop ship and fill in the end customer's address before this ships.`;
+  }
+  return "";
+}
+
 function shippoShipTo(wo, customer) {
+  // Never fall back to the customer's own address for a customer whose
+  // orders go to someone else. A blank address can't be shipped to; a
+  // wrong one can.
+  if (!isDropShip(wo) && neverShipToCustomer(customer) && !wo.goesToCustomer) return {};
   if (isDropShip(wo)) {
     const s = wo.shipTo || {};
     return { name: s.name, company: s.company, street1: s.address, street2: s.address2, city: s.city, state: s.state, zip: s.zip, country: s.country, phone: s.phone };
@@ -4341,16 +4379,67 @@ function ShippingPanel({ wo, customer, products, onChange }) {
 
   const btnSm = { fontSize: 12, fontWeight: 700 };
 
+  // Customers who send us their own labels never get a Shippo label from
+  // us; the box editor makes the packing info to send them instead.
+  const theirLabels = !!customer?.labelsFromCustomer && !wo.goesToCustomer;
+  const blocked = shipBlock(wo, customer);
+  const person = customer?.contact ? customer.contact.split(" ")[0] : (customer?.company || "them");
+  const endCustomer = wo.shipTo?.name || String(wo.title || "").split(" · ")[0] || "";
+  const boxCount = parcels.reduce((a, p) => a + Math.max(1, Number(p.count) || 1), 0);
+  const packingText = [
+    `Order ${wo.customerPO || wo.number}${endCustomer ? ` for ${endCustomer}` : ""} (our ${wo.number})`,
+    "",
+    `${boxCount} ${boxCount === 1 ? "box" : "boxes"}:`,
+    ...parcels.map((p) => `- ${Math.max(1, Number(p.count) || 1)} at ${p.length} x ${p.width} x ${p.height} in, ${p.weight} lbs each`),
+    `Total ${Math.round(parcels.reduce((a, p) => a + Math.max(1, Number(p.count) || 1) * (Number(p.weight) || 0), 0))} lbs`,
+    "",
+    "Ships from: Ethica Wood, 27091 State Highway 49, Nevada City, CA 95959",
+    "",
+    "Please send the shipping labels for this order.",
+  ].join("\n");
+  const markAsked = () => onChange({ ...woRef.current, labelsRequestedAt: new Date().toISOString() });
+  const setGoesToCustomer = (on) => {
+    if (on && !window.confirm(`Only for an order that really goes to ${customer?.company} itself, like a truckload or a pickup at their yard.\n\nThis turns off the ship-to check for this order. Is that right?`)) return;
+    onChange({ ...woRef.current, goesToCustomer: on });
+  };
+
   return (
-    <div className="rounded-sm p-3 mb-3" style={{ background: C.panel, border: `1px solid ${C.kraftDark}` }}>
+    <div className="rounded-sm p-3 mb-3" style={{ background: C.panel, border: `1px solid ${blocked ? C.redwood : C.kraftDark}` }}>
       <div className="flex items-center gap-2 flex-wrap">
         <span className="flex items-center gap-1.5" style={{ fontWeight: 800 }}><Package size={16} style={{ color: C.faint }} /> Shipping</span>
         {checking && <span style={{ fontSize: 11, color: C.faint }}>checking tracking…</span>}
         <span className="ml-auto flex gap-2">
-          {mode !== "buy" && <Btn kind="primary" onClick={startBuy}><Truck size={14} /> Ship with Shippo</Btn>}
-          {mode === "" && <Btn onClick={() => setMode("manual")}><Plus size={14} /> Tracking #</Btn>}
+          {mode !== "buy" && (theirLabels
+            ? <Btn kind="primary" onClick={startBuy}><ClipboardList size={14} /> Packing info for {person}</Btn>
+            : <Btn kind="primary" onClick={startBuy}><Truck size={14} /> Ship with Shippo</Btn>)}
+          {mode === "" && <Btn onClick={() => setMode("manual")}><Plus size={14} /> {theirLabels ? `Tracking # from ${person}'s label` : "Tracking #"}</Btn>}
         </span>
       </div>
+
+      {blocked && (
+        <div className="mt-2 rounded-sm p-3" style={{ background: "#F6E3DD", border: `2px solid ${C.redwood}` }}>
+          <div style={{ fontWeight: 800, color: C.redwood }}>
+            <AlertTriangle size={15} className="inline mr-1" />
+            Do not ship this to {customer?.company}{customer?.city ? ` in ${customer.city}` : ""}.
+          </div>
+          <div className="mt-1 text-sm">{blocked}</div>
+          {theirLabels && wo.labelsRequestedAt && (
+            <div className="mt-1 text-xs" style={{ fontFamily: MONO, color: C.faint }}>
+              Packing info sent {new Date(wo.labelsRequestedAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })}. Waiting on {person}'s labels.
+            </div>
+          )}
+          <label className="mt-2 flex items-start gap-2 text-xs" style={{ color: C.faint }}>
+            <input type="checkbox" className="mt-0.5" checked={!!wo.goesToCustomer} onChange={(e) => setGoesToCustomer(e.target.checked)} />
+            This order goes to {customer?.company} itself (a truckload or a pickup), not to one of their customers.
+          </label>
+        </div>
+      )}
+      {!blocked && wo.goesToCustomer && neverShipToCustomer(customer) && (
+        <label className="mt-2 flex items-start gap-2 text-xs" style={{ color: C.warn }}>
+          <input type="checkbox" className="mt-0.5" checked onChange={() => setGoesToCustomer(false)} />
+          Marked as going to {customer?.company} itself. Untick if it actually goes to one of their customers.
+        </label>
+      )}
 
       {shipments.length > 0 && (
         <div className="mt-2">
@@ -4410,7 +4499,9 @@ function ShippingPanel({ wo, customer, products, onChange }) {
         <div className="mt-2 pt-2" style={{ borderTop: `1px solid ${C.kraft}` }}>
           <div style={{ fontSize: 13 }}>
             <span style={{ fontFamily: MONO, fontSize: 11, fontWeight: 800, color: C.faint }}>TO </span>
-            {addressReady ? toLine : <span style={{ color: C.warn }}>No full address yet. {isDropShip(wo) ? "Fill in the ship-to address above." : "Add it to the customer's contact."}</span>}
+            {theirLabels
+              ? <span>{person} makes the label to his customer. Fill in the boxes, then send him the packing info.</span>
+              : addressReady ? toLine : <span style={{ color: C.warn }}>No full address yet. {isDropShip(wo) || neverShipToCustomer(customer) ? `Fill in the end customer's ship-to address above.${neverShipToCustomer(customer) ? ` Never ${customer.company}'s own address.` : ""}` : "Add it to the customer's contact."}</span>}
           </div>
           {isBlindShip(wo, customer) && <div style={{ fontSize: 11, color: C.faint }}>Label shows {customer?.company || "the customer"} as the sender, not us.</div>}
           {!domestic && <div className="mt-1" style={{ fontSize: 12, color: C.warn }}>Outside the US needs customs forms. Buy this one on the Shippo site, then add the tracking number here.</div>}
@@ -4457,13 +4548,31 @@ function ShippingPanel({ wo, customer, products, onChange }) {
                 ))}
                 <div className="flex gap-2 flex-wrap">
                   <Btn onClick={() => { setRates(null); setParcels([...parcels, { key: uid(), boxId: "", length: "", width: "", height: "", weight: "", count: 1 }]); }}><Plus size={14} /> Another box size</Btn>
-                  <Btn kind="primary" onClick={getRates} disabled={!parcelsOk || !addressReady || !domestic || !!busy}>
-                    {busy === "rates" ? "Getting rates…" : `Get rates${flatParcels.length > 1 ? ` for ${flatParcels.length} boxes` : ""}`}
-                  </Btn>
+                  {!theirLabels && (
+                    <Btn kind="primary" onClick={getRates} disabled={!parcelsOk || !addressReady || !domestic || !!busy}>
+                      {busy === "rates" ? "Getting rates…" : `Get rates${flatParcels.length > 1 ? ` for ${flatParcels.length} boxes` : ""}`}
+                    </Btn>
+                  )}
                   <Btn onClick={() => { setMode(""); setRates(null); }}>Cancel</Btn>
                 </div>
               </div>
 
+              {theirLabels && parcelsOk && (
+                <div className="mt-3">
+                  <div className="text-xs mb-1" style={{ fontFamily: MONO, color: C.faint }}>SEND THIS TO {person.toUpperCase()}</div>
+                  <textarea readOnly value={packingText} style={{ ...inputStyle, fontFamily: MONO, fontSize: 12, minHeight: 170 }} onFocus={(e) => e.target.select()} />
+                  <div className="mt-2 flex gap-2 flex-wrap">
+                    <Btn kind="primary" onClick={() => { navigator.clipboard?.writeText(packingText); markAsked(); }}><ClipboardList size={14} /> Copy</Btn>
+                    {customer?.email && (
+                      <Btn onClick={() => {
+                        markAsked();
+                        window.location.href = `mailto:${customer.email}?subject=${encodeURIComponent(`Shipping labels for ${wo.customerPO || wo.number}${endCustomer ? ` - ${endCustomer}` : ""}`)}&body=${encodeURIComponent(packingText)}`;
+                      }}><Mail size={14} /> Email {person}</Btn>
+                    )}
+                  </div>
+                  <div className="mt-2 text-xs" style={{ color: C.faint }}>When his labels come back, print them and add their tracking numbers with "Tracking # from {person}'s label". The order can't be marked shipped until then.</div>
+                </div>
+              )}
               {rates && (
                 <div className="mt-3">
                   {rates.length === 0 && <div style={{ fontSize: 13, color: C.warn }}>No rates came back for this address and box.{messages.length ? " Shippo says:" : ""}</div>}
@@ -4613,10 +4722,14 @@ function WorkOrderDetail({ me, onCreateProduct, wo, customers, products, goals, 
           <select
             style={{ ...inputStyle, background: STATUS_COLOR[wo.status] || "#2a241d", color: "#fff", borderColor: "#6a6058", fontFamily: MONO, fontWeight: 800, fontSize: 12, padding: "2px 6px", maxWidth: 160 }}
             value={wo.status || "not_started"}
-            onChange={(e) => update({
-              status: e.target.value,
-              ...(e.target.value === "shipped" ? { shippedAt: wo.shippedAt || new Date().toISOString() } : { shippedAt: "" }),
-            })}
+            onChange={(e) => {
+              const why = e.target.value === "shipped" ? shipBlock(wo, customer) : "";
+              if (why) { window.alert(`This can't be marked shipped yet.\n\n${why}`); return; }
+              update({
+                status: e.target.value,
+                ...(e.target.value === "shipped" ? { shippedAt: wo.shippedAt || new Date().toISOString() } : { shippedAt: "" }),
+              });
+            }}
             title="Where this job is in the shop"
           >
             {STATUS_FLOW.map((st) => <option key={st} value={st}>{STATUS_LABEL[st]}</option>)}
@@ -5219,6 +5332,19 @@ function CustomersTab({ customers, onChange }) {
                       <Field label="Zip/Postal"><input style={inputStyle} value={c.zip || ""} onChange={(e) => update(c.id, { zip: e.target.value })} /></Field>
                     </div>
                     <Field label="Country"><input style={inputStyle} value={c.country || ""} onChange={(e) => update(c.id, { country: e.target.value })} /></Field>
+
+                    {/* Distributors like Huasna: their orders go to their customer. */}
+                    <div className="mt-3 pt-3 space-y-2" style={{ borderTop: `1px solid ${C.kraft}` }}>
+                      <div className="flex items-center gap-1.5" style={{ fontWeight: 700, color: C.redwood }}><Truck size={14} /> Where their orders ship</div>
+                      <label className="flex items-start gap-2 text-sm">
+                        <input type="checkbox" className="mt-1" checked={!!c.shipsToEndCustomer} onChange={(e) => update(c.id, { shipsToEndCustomer: e.target.checked })} />
+                        <span>Orders go to their customer, never to this address. An order can't ship without the end customer's address.</span>
+                      </label>
+                      <label className="flex items-start gap-2 text-sm">
+                        <input type="checkbox" className="mt-1" checked={!!c.labelsFromCustomer} onChange={(e) => update(c.id, { labelsFromCustomer: e.target.checked })} />
+                        <span>They send us the shipping labels. We send box sizes and weights; an order can't ship until their tracking numbers are on it.</span>
+                      </label>
+                    </div>
 
                     <div className="mt-3 pt-3" style={{ borderTop: `1px solid ${C.kraft}` }}>
                       <div className="flex items-center gap-1.5 mb-2" style={{ fontWeight: 700, color: C.gold }}>
@@ -12504,7 +12630,17 @@ export default function App() {
     setWorkOrders(workOrders.filter((w) => w.id !== id));
     setActiveWOId(null);
   };
+  // The board and the quick "shipped" button go through the same check as
+  // the order screen, so an order waiting on a label or an address can't
+  // be pushed to Shipped from anywhere.
+  const shipGuard = (w) => {
+    const why = shipBlock(w, customers.find((c) => c.id === w.customerId));
+    if (why) window.alert(`${woTitle(w) || w.number} can't be marked shipped yet.\n\n${why}`);
+    return !why;
+  };
   const pushWOThrough = (id) => {
+    const card = workOrders.find((w) => w.id === id);
+    if (card && !shipGuard(card)) return;
     setWorkOrders(workOrders.map((w) => (w.id === id ? { ...w, status: "shipped", shippedAt: w.shippedAt || new Date().toISOString() } : w)));
   };
 
@@ -12986,6 +13122,7 @@ export default function App() {
                 // its own. A drag within one only reorders the cards, which
                 // leaves no mark on the order worth describing, so say it.
                 const card = workOrders.find((w) => w.id === id);
+                if (card && status === "shipped" && card.status !== "shipped" && !shipGuard(card)) return;
                 if (card && (card.status || "not_started") === status && orderedIds.indexOf(id) !== card.rank) logWOEvent(id, "Moved on the board");
                 setWorkOrders(workOrders.map((w) => {
                 // Every card in the destination column gets its position,
