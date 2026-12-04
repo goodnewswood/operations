@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import jsQR from "jsqr";
 import { jsPDF } from "jspdf";
+import { linePaintColor, linePaintNeed, paintStatus, lowStock } from "./stock.js";
 import {
   Plus, Trash2, ChevronLeft, Users, Package, LayoutGrid, Scissors,
   Boxes, MapPin, AlertTriangle, Check, Clock, CircleDot, User, Copy,
@@ -1397,6 +1398,9 @@ function toGallons(product, qty, fromUnit) {
   const q = Number(qty) || 0;
   if (fromUnit === "gal") return q;
   if (fromUnit === "qt") return q / 4;
+  // Paint comes in buckets of different sizes (white is 5 gallons, the
+  // rest 1), so a bucket count turns into gallons by the paint's own size.
+  if (fromUnit === "bucket") return q * (Number(product?.galPerBucket) > 0 ? Number(product.galPerBucket) : 1);
   if (fromUnit === "sf") {
     const sfg = Number(product?.sfPerGallon) || 0;
     return sfg > 0 ? q / sfg : q;
@@ -1411,6 +1415,10 @@ function convertQty(product, qty, fromUnit, toUnit) {
   if (product?.category === "paint") {
     if (toUnit === "gal") return toGallons(product, qty, fromUnit);
     if (toUnit === "qt") return toQuarts(product, qty, fromUnit);
+    if (toUnit === "bucket") {
+      const per = Number(product?.galPerBucket) > 0 ? Number(product.galPerBucket) : 1;
+      return toGallons(product, qty, fromUnit) / per;
+    }
     if (toUnit === "sf") {
       const gal = toGallons(product, qty, fromUnit);
       const sfg = Number(product?.sfPerGallon) || 0;
@@ -1422,14 +1430,14 @@ function convertQty(product, qty, fromUnit, toUnit) {
 }
 function unitsFor(product) {
   if (!product) return ["sf", "board", "plank"];
-  if (product.category === "paint") return ["gal", "qt", "sf"];
+  if (product.category === "paint") return ["gal", "bucket", "qt", "sf"];
   if (isShelfStock(product) || isService(product)) return [product.unitLabel || "ea"];
   const units = new Set(["board", "plank", "sf"]);
   const graph = buildUnitGraph(product);
   Object.keys(graph).forEach((u) => units.add(u));
   return Array.from(units);
 }
-const unitLabel = (u) => (u === "sf" ? "SF" : u === "board" ? "boards" : u === "plank" ? "planks" : u === "gal" ? "gal" : u === "qt" ? "qt" : u === "box" ? "boxes" : u === "pallet" ? "pallets" : u);
+const unitLabel = (u) => (u === "sf" ? "SF" : u === "board" ? "boards" : u === "plank" ? "planks" : u === "gal" ? "gal" : u === "qt" ? "qt" : u === "box" ? "boxes" : u === "bucket" ? "buckets" : u === "pallet" ? "pallets" : u);
 
 const inputStyle = {
   border: `1px solid ${C.kraftDark}`,
@@ -1938,6 +1946,58 @@ function WhoSelect({ team, current, onChange, onAddMember, onDark = false, big =
   );
 }
 
+// What a painted line will use, and whether the shelf can cover it once
+// every other open order's paint is taken out too.
+function LinePaintNeed({ line, wo, products, workOrders }) {
+  const need = linePaintNeed(line, wo, products);
+  if (!need) return null;
+  if (!need.paint) {
+    return <span className="ml-2" style={{ fontFamily: MONO, fontSize: 11, color: C.redwood, fontWeight: 700 }}>no paint picked for this color</span>;
+  }
+  const row = paintStatus(workOrders, products).rows.find((r) => r.paint.id === need.paint.id);
+  const short = row && row.left < 0;
+  const low = row && row.low;
+  const name = need.paint.name.replace(/^Graphene Stone\s*[^\w]*\s*/i, "");
+  const g = (n) => Math.round(n * 10) / 10;
+  return (
+    <span className="ml-2 rounded-sm px-1.5" style={{ fontFamily: MONO, fontSize: 11, fontWeight: 700, background: short ? C.redwood : low ? C.gold : C.kraft, color: short || low ? "#fff" : C.ink }}
+      title={`${need.pieces} pcs, ${Math.round(need.sf)} SF incl. ${need.coats > 1 ? `${need.coats} coats and ` : ""}15% waste`}>
+      {g(need.gallons)} gal {name}
+      {row ? ` · ${g(row.onHand)} on hand${short ? `, SHORT ${g(-row.left)}` : `, ${g(row.left)} left after open orders`}` : ""}
+    </span>
+  );
+}
+
+// Paint that won't cover the open orders, or that open orders will drag
+// down to its reorder point. Same check the morning Slack alert runs.
+function PaintAlert({ workOrders, products, goTab }) {
+  const { paint, unknown } = lowStock(workOrders, products);
+  if (!paint.length && !unknown.length) return null;
+  const shortAny = paint.some((r) => r.short);
+  const g = (n) => Math.round(n * 10) / 10;
+  return (
+    <div className="rounded-sm p-4 mb-5" style={{ background: shortAny ? C.redwood : C.gold, color: "#fff" }}>
+      <div className="flex items-center gap-2" style={{ fontWeight: 900, fontSize: 17 }}>
+        <AlertTriangle size={20} /> {shortAny ? "Not enough paint for open orders" : "Paint running low"}
+      </div>
+      <div className="mt-2 space-y-1 text-sm">
+        {paint.map((r) => (
+          <div key={r.paint.id} style={{ fontFamily: MONO }}>
+            <strong>{r.paint.name.replace(/^Graphene Stone\s*[^\w]*\s*/i, "")}</strong>:{" "}
+            {r.short
+              ? `need ${g(r.need)} gal for open orders, have ${g(r.onHand)} (short ${g(-r.left)})`
+              : `${g(r.left)} gal left after open orders${r.need > 0 ? ` (${g(r.need)} committed)` : ""}, reorder at ${g(r.reorderAt)}`}
+          </div>
+        ))}
+        {unknown.length > 0 && (
+          <div style={{ fontFamily: MONO }}>{unknown.length} painted line{unknown.length === 1 ? "" : "s"} with no paint picked: {[...new Set(unknown.map((n) => n.wo.number))].join(", ")}</div>
+        )}
+      </div>
+      <button onClick={() => goTab("inventory")} className="mt-2 underline text-sm" style={{ color: "#fff" }}>Open inventory</button>
+    </div>
+  );
+}
+
 function Dashboard({ workOrders, products, sortLog, onOpenWO, goTab, whoWorking, customerUpdates, customers, sender, onCustomerUpdate }) {
   const byStatus = STATUS_FLOW.reduce((acc, s) => ({ ...acc, [s]: workOrders.filter((w) => w.status === s).length }), {});
   const todaysSorts = sortLog.filter((s) => s.date === today());
@@ -1995,6 +2055,7 @@ function Dashboard({ workOrders, products, sortLog, onOpenWO, goTab, whoWorking,
         updates={customerUpdates} customers={customers || []} products={products}
         sender={sender} onHandled={onCustomerUpdate} onOpenWO={onOpenWO}
       />
+      <PaintAlert workOrders={workOrders} products={products} goTab={goTab} />
       {woShortages.length > 0 && (
         <div className="rounded-sm p-5 mb-5" style={{ background: C.redwood, border: `2px solid ${C.redwoodDark}` }}>
           <div className="flex items-center gap-2">
@@ -4202,7 +4263,7 @@ function shipBlock(wo, customer) {
   const who = customer.company || "This customer";
   const person = customer.contact ? customer.contact.split(" ")[0] : who;
   if (customer.labelsFromCustomer && !hasTracking(wo)) {
-    return `${who} orders go to their customer, not to ${who}. ${person} sends us the shipping labels: send ${person} the box sizes and weights, then add the tracking numbers from his labels here before this ships.`;
+    return `${who} orders go to their customer, not to ${who}. ${person} sends us the shipping labels: send ${person} the box sizes and weights, then add the tracking numbers from those labels here before this ships.`;
   }
   if (!hasFullShipTo(wo) && !hasTracking(wo)) {
     return `${who} orders go to their customer, never to ${who}'s own address. Tick Drop ship and fill in the end customer's address before this ships.`;
@@ -4382,6 +4443,11 @@ function ShippingPanel({ wo, customer, products, onChange }) {
   // Customers who send us their own labels never get a Shippo label from
   // us; the box editor makes the packing info to send them instead.
   const theirLabels = !!customer?.labelsFromCustomer && !wo.goesToCustomer;
+  // Their boxes are standard (each product says how many fit a box and
+  // which box), so the label count and weights are known the moment the
+  // order is in. Shown right away so nobody has to open the box editor.
+  const autoBoxes = theirLabels ? defaultParcelsFor(wo, products) : [];
+  const autoBoxCount = autoBoxes.reduce((a, p) => a + p.count, 0);
   const blocked = shipBlock(wo, customer);
   const person = customer?.contact ? customer.contact.split(" ")[0] : (customer?.company || "them");
   const endCustomer = wo.shipTo?.name || String(wo.title || "").split(" · ")[0] || "";
@@ -4423,6 +4489,14 @@ function ShippingPanel({ wo, customer, products, onChange }) {
             Do not ship this to {customer?.company}{customer?.city ? ` in ${customer.city}` : ""}.
           </div>
           <div className="mt-1 text-sm">{blocked}</div>
+          {theirLabels && autoBoxes.length > 0 && (
+            <div className="mt-2 text-sm rounded-sm px-2 py-1.5" style={{ background: "#fff", border: `1px solid ${C.kraftDark}`, fontFamily: MONO }}>
+              <strong>Labels needed: {autoBoxCount} {autoBoxCount === 1 ? "box" : "boxes"}</strong>
+              {autoBoxes.map((p, i) => (
+                <div key={i}>{p.count} at {p.length} x {p.width} x {p.height} in, {p.weight} lbs{p.count > 1 ? " each" : ""}</div>
+              ))}
+            </div>
+          )}
           {theirLabels && wo.labelsRequestedAt && (
             <div className="mt-1 text-xs" style={{ fontFamily: MONO, color: C.faint }}>
               Packing info sent {new Date(wo.labelsRequestedAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })}. Waiting on {person}'s labels.
@@ -4974,6 +5048,7 @@ function WorkOrderDetail({ me, onCreateProduct, wo, customers, products, goals, 
                         />
                       </label>
                     )}
+                    {line.steps?.paint && <LinePaintNeed line={line} wo={wo} products={products} workOrders={workOrders} />}
                     {openRunsFor(line.id).map((r) => (
                       <span key={r.id} className="rounded-sm px-1.5" style={{ fontSize: 11, fontFamily: MONO, background: C.gold, color: "#fff" }}>
                         in {r.number} ({stepLabel(r.step)})
@@ -5687,12 +5762,20 @@ function InventoryDetail({ product, products, invLog, onChange, onBack, onDelete
                 Ties this SKU to the color it's finished in, so the crew doesn't have to remember which
                 Graphene Stone goes with which product. It prints on the work order.
               </div>
+              {p.paintProductId && (
+                <Field label="Coats">
+                  <input type="number" min="1" style={{ ...inputStyle, width: 80 }} value={p.paintCoats ?? ""} placeholder="1" onChange={(e) => update({ paintCoats: e.target.value })} />
+                </Field>
+              )}
             </div>
           </>
         )}
 
         {category === "paint" && (
-          <Field label="SF per gallon"><input type="number" style={inputStyle} value={p.sfPerGallon ?? ""} placeholder="250" onChange={(e) => update({ sfPerGallon: e.target.value })} /></Field>
+          <div className="grid grid-cols-2 gap-2">
+            <Field label="SF per gallon"><input type="number" style={inputStyle} value={p.sfPerGallon ?? ""} placeholder="250" onChange={(e) => update({ sfPerGallon: e.target.value })} /></Field>
+            <Field label="Gallons per bucket"><input type="number" style={inputStyle} value={p.galPerBucket ?? ""} placeholder="1" onChange={(e) => update({ galPerBucket: e.target.value })} /></Field>
+          </div>
         )}
 
         <div className="mt-2 pt-2" style={{ borderTop: `1px solid ${C.kraft}` }}>
@@ -8483,7 +8566,6 @@ const RUN_STEPS = PROCESS_STEPS.filter((s) => s.id !== "pack" && s.id !== "ship"
 // rip runs every order of one width in a day, the paint machine every
 // order of one color, and everything else (resaw, the mill trip, chop...)
 // runs all of its orders together once it's set up.
-const PAINT_CODES = { WHT: "White", BLK: "Black", BLU: "Blue", GRY: "Gray", RED: "Red", TAN: "Tan", UMB: "Umber", BRN: "Brown" };
 // Width in whole inches: the line's own setting first, then the product's
 // width, then whatever the SKU or name says (TNG-748 and 1/2" X 7" are 7).
 function lineWidthIn(line, product) {
@@ -8497,17 +8579,6 @@ function lineWidthIn(line, product) {
   if (m) return Number(m[1]);
   m = /x\s*(\d+(?:\.\d+)?)\s*(?:["\u201d]|in\b)/i.exec(`${sku} ${product?.name || ""}`);
   return m ? Math.round(Number(m[1])) : 0;
-}
-// Paint color: the line's own setting, then the SKU's finish code, then a
-// color named in the product, line or order title ("S3S Sample - White").
-function linePaintColor(line, product, wo) {
-  if ((line.paintColor || "").trim()) return line.paintColor.trim();
-  const m = /-(WHT|BLK|BLU|GRY|RED|TAN|UMB|BRN)\b/i.exec(product?.sku || "");
-  if (m) return PAINT_CODES[m[1].toUpperCase()];
-  const text = `${product?.name || ""} ${line.desc || ""} ${line.note || ""} ${wo?.title || ""}`.toLowerCase();
-  const hit = [["white", "White"], ["black", "Black"], ["blue", "Blue"], ["grey", "Gray"], ["gray", "Gray"], ["red", "Red"], ["tan", "Tan"], ["umber", "Umber"], ["sienna", "Brown"], ["brown", "Brown"]]
-    .find(([word]) => new RegExp(`\\b${word}\\b`).test(text));
-  return hit ? hit[1] : "";
 }
 function runGroupFor(step, line, product, wo) {
   if (step === "rip") {

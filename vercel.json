@@ -3,5 +3,11 @@
     "api/shopify-order.js": {
       "includeFiles": "scripts/order-intake/listings.json"
     }
-  }
+  },
+  "crons": [
+    {
+      "path": "/api/stock-alerts",
+      "schedule": "14 15 * * *"
+    }
+  ]
 }

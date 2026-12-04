@@ -1,0 +1,50 @@
+/* Morning stock check. Vercel runs this every day (see vercel.json). It
+   reads products and work orders, works out what's short or low (paint
+   after the paint open orders still need, everything else against its
+   reorder point), and if anything is, posts it to Slack through a Zapier
+   hook (STOCK_ALERT_HOOK_URL). Quiet days post nothing.
+
+   GET /api/stock-alerts?dry=1 shows the message without posting, for a
+   quick look. Vercel's own cron call is the only one that posts. */
+
+import { lowStock, lowStockMessage } from "../src/stock.js";
+
+const SB_URL = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
+const SB_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY;
+
+async function readList(key) {
+  const res = await fetch(`${SB_URL}/rest/v1/kv?key=eq.${encodeURIComponent(key)}&select=value`, {
+    headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}` },
+  });
+  if (!res.ok) throw new Error(`reading ${key}: HTTP ${res.status}`);
+  const rows = await res.json();
+  let v = rows[0]?.value ?? "[]";
+  if (typeof v === "string") v = JSON.parse(v);
+  return Array.isArray(v) ? v : [];
+}
+
+export async function GET(req) {
+  const url = new URL(req.url);
+  const dry = url.searchParams.has("dry");
+  // Vercel signs its cron calls with CRON_SECRET when one is set. Anyone
+  // else only gets the dry run, so nobody can spam the channel.
+  const secret = process.env.CRON_SECRET;
+  const isCron = secret ? req.headers.get("authorization") === `Bearer ${secret}` : !!req.headers.get("x-vercel-cron") || req.headers.get("user-agent")?.includes("vercel-cron");
+  try {
+    const [products, workOrders] = await Promise.all([
+      readList("gnws-shared-products-v1"),
+      readList("gnws-shared-workorders-v1"),
+    ]);
+    const found = lowStock(workOrders, products);
+    const text = lowStockMessage(found);
+    const hook = (process.env.STOCK_ALERT_HOOK_URL || "").trim();
+    let posted = false;
+    if (text && !dry && isCron && hook) {
+      const r = await fetch(hook, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+      posted = r.ok;
+    }
+    return Response.json({ posted, hookConfigured: !!hook, paint: found.paint.length, other: found.other.length, unknown: found.unknown.length, text });
+  } catch (e) {
+    return Response.json({ error: String(e.message || e) }, { status: 500 });
+  }
+}
