@@ -4262,13 +4262,22 @@ function shipBlock(wo, customer) {
   if (!customer || wo.goesToCustomer || !neverShipToCustomer(customer)) return "";
   const who = customer.company || "This customer";
   const person = customer.contact ? customer.contact.split(" ")[0] : who;
-  if (customer.labelsFromCustomer && !hasTracking(wo)) {
-    return `${who} orders go to their customer, not to ${who}. ${person} sends us the shipping labels: send ${person} the box sizes and weights, then add the tracking numbers from those labels here before this ships.`;
+  if (customer.labelsFromCustomer && !hasTracking(wo) && !wo.labelsOn) {
+    return `${who} orders go to their customer, not to ${who}. ${person} sends us the shipping labels: send ${person} the box sizes and weights, and only ship it on those labels. Marking it shipped asks to confirm the labels are on.`;
   }
   if (!hasFullShipTo(wo) && !hasTracking(wo)) {
     return `${who} orders go to their customer, never to ${who}'s own address. Tick Drop ship and fill in the end customer's address before this ships.`;
   }
   return "";
+}
+
+// The only thing missing is the customer's labels. A tracking number
+// isn't needed to prove they went on: whoever ships can just say so.
+const labelsAreTheOnlyBlock = (wo, customer) =>
+  !!shipBlock(wo, customer) && !!customer?.labelsFromCustomer && !wo.goesToCustomer;
+function askLabelsOn(wo, customer) {
+  const who = customer?.contact ? customer.contact.split(" ")[0] : (customer?.company || "the customer");
+  return window.confirm(`Are ${who}'s shipping labels printed and on the boxes for ${woTitle(wo) || wo.number}?\n\nOK marks it shipped. A tracking number can be added later but isn't required.`);
 }
 
 function shippoShipTo(wo, customer) {
@@ -4798,8 +4807,13 @@ function WorkOrderDetail({ me, onCreateProduct, wo, customers, products, goals, 
             value={wo.status || "not_started"}
             onChange={(e) => {
               const why = e.target.value === "shipped" ? shipBlock(wo, customer) : "";
-              if (why) { window.alert(`This can't be marked shipped yet.\n\n${why}`); return; }
+              let labelsOn = false;
+              if (why && labelsAreTheOnlyBlock(wo, customer)) {
+                if (!askLabelsOn(wo, customer)) return;
+                labelsOn = true;
+              } else if (why) { window.alert(`This can't be marked shipped yet.\n\n${why}`); return; }
               update({
+                ...(labelsOn ? { labelsOn: true } : {}),
                 status: e.target.value,
                 ...(e.target.value === "shipped" ? { shippedAt: wo.shippedAt || new Date().toISOString() } : { shippedAt: "" }),
               });
@@ -12704,15 +12718,21 @@ export default function App() {
   // The board and the quick "shipped" button go through the same check as
   // the order screen, so an order waiting on a label or an address can't
   // be pushed to Shipped from anywhere.
+  // false = stop. "labels" = go ahead, and note the customer's labels
+  // are on (someone just said so).
   const shipGuard = (w) => {
-    const why = shipBlock(w, customers.find((c) => c.id === w.customerId));
-    if (why) window.alert(`${woTitle(w) || w.number} can't be marked shipped yet.\n\n${why}`);
-    return !why;
+    const cust = customers.find((c) => c.id === w.customerId);
+    const why = shipBlock(w, cust);
+    if (!why) return true;
+    if (labelsAreTheOnlyBlock(w, cust)) return askLabelsOn(w, cust) ? "labels" : false;
+    window.alert(`${woTitle(w) || w.number} can't be marked shipped yet.\n\n${why}`);
+    return false;
   };
   const pushWOThrough = (id) => {
     const card = workOrders.find((w) => w.id === id);
-    if (card && !shipGuard(card)) return;
-    setWorkOrders(workOrders.map((w) => (w.id === id ? { ...w, status: "shipped", shippedAt: w.shippedAt || new Date().toISOString() } : w)));
+    const ok = card ? shipGuard(card) : true;
+    if (!ok) return;
+    setWorkOrders(workOrders.map((w) => (w.id === id ? { ...w, status: "shipped", shippedAt: w.shippedAt || new Date().toISOString(), ...(ok === "labels" ? { labelsOn: true } : {}) } : w)));
   };
 
   /* A shipped order stays in Active for SHIPPED_STAYS_DAYS (10 days), so
@@ -13193,7 +13213,8 @@ export default function App() {
                 // its own. A drag within one only reorders the cards, which
                 // leaves no mark on the order worth describing, so say it.
                 const card = workOrders.find((w) => w.id === id);
-                if (card && status === "shipped" && card.status !== "shipped" && !shipGuard(card)) return;
+                const ok = card && status === "shipped" && card.status !== "shipped" ? shipGuard(card) : true;
+                if (!ok) return;
                 if (card && (card.status || "not_started") === status && orderedIds.indexOf(id) !== card.rank) logWOEvent(id, "Moved on the board");
                 setWorkOrders(workOrders.map((w) => {
                 // Every card in the destination column gets its position,
@@ -13202,7 +13223,7 @@ export default function App() {
                 const moving = w.id === id && (w.status || "not_started") !== status;
                 if (rank < 0 || (w.rank === rank && !moving)) return w;
                 const next = { ...w, rank };
-                if (moving) Object.assign(next, { status }, status === "shipped" ? { shippedAt: w.shippedAt || new Date().toISOString() } : { shippedAt: "" });
+                if (moving) Object.assign(next, { status }, status === "shipped" ? { shippedAt: w.shippedAt || new Date().toISOString() } : { shippedAt: "" }, ok === "labels" ? { labelsOn: true } : {});
                 return next;
               }));
               }}
