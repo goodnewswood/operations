@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import jsQR from "jsqr";
 import { jsPDF } from "jspdf";
-import { linePaintColor, linePaintNeed, paintStatus, lowStock } from "./stock.js";
+import { linePaintColor, linePaintNeed, paintStatus, paintNeeds, lowStock } from "./stock.js";
 import {
   Plus, Trash2, ChevronLeft, Users, Package, LayoutGrid, Scissors,
   Boxes, MapPin, AlertTriangle, Check, Clock, CircleDot, User, Copy,
@@ -6298,7 +6298,7 @@ function InventoryCountEntry({ products, group, onCommit, onClose }) {
   );
 }
 
-function InventoryTab({ products, onChange, invLog, activeId, setActiveId }) {
+function InventoryTab({ products, onChange, invLog, activeId, setActiveId, workOrders = [] }) {
   const [group, setGroup] = useState("all");
   const [pinnedId, setPinnedId] = useState(null);
   const [countSheetOpen, setCountSheetOpen] = useState(false);
@@ -6343,6 +6343,35 @@ function InventoryTab({ products, onChange, invLog, activeId, setActiveId }) {
     .filter((p) => (group === "all" ? true : (p.category || "wood") === group))
     .slice()
     .sort(bySkuFavoritesFirst);
+
+  // What open work orders still need of each item, in the same unit as
+  // on hand, and what's left after them (Ero, Dec 8). Lines already marked
+  // done, and packed or shipped orders, have taken their wood already.
+  // Paint uses the same gallons-per-order math as the paint alert.
+  const committed = useMemo(() => {
+    const out = {};
+    const add = (id, qty, num, unit) => {
+      if (!(qty > 0)) return;
+      const e = out[id] || (out[id] = { qty: 0, orders: [], unit });
+      e.qty += qty;
+      if (num && !e.orders.includes(num)) e.orders.push(num);
+    };
+    (workOrders || []).filter((w) => ACTIVE_WO_STATUSES.includes(w.status)).forEach((w) => {
+      (w.lines || []).forEach((l) => {
+        if (l.done || !l.productId) return;
+        const prod = products.find((x) => x.id === l.productId);
+        if (!prod || isService(prod)) return;
+        // An item with no square-feet size (raw fir counted in 2x12s, say)
+        // can't turn an order's square feet into its own count, so it shows
+        // the square feet and no "available" figure rather than a wrong one.
+        const canon = canonicalUnitFor(prod);
+        if (canon !== "sf" && !hasSF(prod)) add(prod.id, Number(l.qtySF) || 0, w.number, "sf");
+        else add(prod.id, convertQty(prod, Number(l.qtySF) || 0, "sf", canon), w.number, countsByPiece(prod) ? "pcs" : canon);
+      });
+    });
+    paintNeeds(workOrders, products).forEach((n) => n.paint && add(n.paint.id, n.gallons, n.wo.number));
+    return out;
+  }, [workOrders, products]);
 
   const columns = [
     {
@@ -6397,6 +6426,35 @@ function InventoryTab({ products, onChange, invLog, activeId, setActiveId }) {
         />
       )),
       sortValue: (p) => Number(p.onHand) || 0,
+    },
+    {
+      id: "committed", label: "Committed",
+      render: (p) => {
+        const c = committed[p.id];
+        if (!c) return <span style={{ color: C.kraftDark }}>—</span>;
+        return (
+          <span style={{ fontFamily: MONO, fontSize: 12 }} title={c.orders.join(", ")}>
+            {num(c.qty, p.category === "paint" ? 1 : 0)} <span style={{ color: C.faint, fontSize: 10.5 }}>{unitLabel(c.unit || canonicalUnitFor(p))}</span>
+          </span>
+        );
+      },
+      sortValue: (p) => committed[p.id]?.qty || 0,
+    },
+    {
+      id: "available", label: "Available",
+      render: (p) => {
+        if (isService(p)) return "—";
+        const c = committed[p.id];
+        if (!c || (c.unit === "sf" && canonicalUnitFor(p) !== "sf")) return <span style={{ color: C.kraftDark }}>—</span>;
+        const left = (Number(p.onHand) || 0) - c.qty;
+        return (
+          <span style={{ fontFamily: MONO, fontSize: 12, fontWeight: 800, color: left < 0 ? C.redwood : C.moss || C.ink }}>
+            {left < 0 ? "−" : ""}{num(Math.abs(left), p.category === "paint" ? 1 : 0)}
+            {left < 0 && <span style={{ fontSize: 10.5, fontWeight: 700 }}> short</span>}
+          </span>
+        );
+      },
+      sortValue: (p) => (committed[p.id] && !(committed[p.id].unit === "sf" && canonicalUnitFor(p) !== "sf") ? (Number(p.onHand) || 0) - committed[p.id].qty : Infinity),
     },
     {
       id: "cond", label: "Rework / Waste",
@@ -13365,6 +13423,7 @@ export default function App() {
             onChange={(v, opts) => setProductsLogged(v, { by: whoWorking, ...opts })}
             invLog={invLog}
             activeId={activeProductId} setActiveId={setActiveProductId}
+            workOrders={workOrders}
           />
         )}
 
