@@ -1323,6 +1323,21 @@ const isService = (p) => p?.category === "service";
 const canonicalUnitFor = (p) =>
   p.category === "paint" ? "gal" : (isShelfStock(p) || isService(p)) ? (p.unitLabel || "ea") : (p.kind === "sf" ? "sf" : "board");
 const hasSF = (p) => canonicalUnitFor(p) === "sf" || Object.keys(buildUnitGraph(p)).includes("sf");
+// Trim and similar narrow pieces are counted by the piece, not the square
+// foot: 120 trim pieces is only 56 SF, which reads like almost nothing on
+// an order (Ero, Dec 8). Square feet is still what's stored behind the
+// scenes; these products just show pieces and linear feet instead.
+const countsByPiece = (p) => p?.countBy === "pieces";
+function pieceCounts(p, qtySF) {
+  const per = Number(p?.sfPerBoard) || Number(p?.sfPerPlank) || 0;
+  const pcs = per > 0 ? (Number(qtySF) || 0) / per : 0;
+  const len = Number(p?.lengthIn) || 0;
+  return { pcs, linFt: len > 0 ? (pcs * len) / 12 : null, per };
+}
+const pieceText = (p, qtySF) => {
+  const { pcs, linFt } = pieceCounts(p, qtySF);
+  return `${fmtConv(Math.round(pcs * 10) / 10)} pcs${linFt != null ? ` (${fmtConv(Math.round(linFt))} lin ft)` : ""}`;
+};
 // A product names its raw source one of two ways: a finished SF good
 // points at it directly (sourceBoardSku), while a sorted-but-unmilled
 // board (185N/185P — sold as-is to customers who want unmilled stock)
@@ -2034,7 +2049,7 @@ function Dashboard({ workOrders, products, sortLog, onOpenWO, goTab, whoWorking,
         const rawCapacitySF = raw ? convertQty(p, raw.onHand, "board", "sf") : 0;
         const shortSF = gapSF - rawCapacitySF;
         if (shortSF <= 0) return null;
-        return { wo: w, product: p, raw, needSF, haveSF, rawCapacitySF, shortSF };
+        return { wo: w, product: p, raw, needSF, haveSF, rawCapacitySF, shortSF, line: l };
       })
       .filter(Boolean));
 
@@ -2075,9 +2090,19 @@ function Dashboard({ workOrders, products, sortLog, onOpenWO, goTab, whoWorking,
                   {wo.number} · {wo.customerName || "No customer"}
                 </div>
                 <div style={{ color: "#fff", fontSize: 13, opacity: 0.92 }}>
-                  <strong>{product.sku}</strong> — need {num(needSF)} SF, have {num(haveSF)} SF on hand
-                  {raw ? ` + ${num(rawCapacitySF)} SF worth of ${raw.sku}` : " (no raw stock linked)"}
-                  {" "}— short {num(shortSF)} SF
+                  {countsByPiece(product) ? (
+                    <>
+                      <strong>{product.sku}</strong> — need {pieceText(product, needSF)}, have {num(pieceCounts(product, haveSF).pcs)} pcs on hand
+                      {raw ? ` + ${num(rawCapacitySF)} SF worth of ${raw.sku}` : ""}
+                      {" "}— short {num(Math.ceil(pieceCounts(product, shortSF).pcs - 0.01))} pcs
+                    </>
+                  ) : (
+                    <>
+                      <strong>{product.sku}</strong> — need {num(needSF)} SF, have {num(haveSF)} SF on hand
+                      {raw ? ` + ${num(rawCapacitySF)} SF worth of ${raw.sku}` : " (no raw stock linked)"}
+                      {" "}— short {num(shortSF)} SF
+                    </>
+                  )}
                 </div>
               </button>
             ))}
@@ -2587,6 +2612,10 @@ function woLineSummary(wo, products, max = 3) {
     const qty = Number(l.qtySF) || 0;
     if (isService(p)) return qty ? `${label} × ${fmtConv(qty)}` : label;
     if (!qty) return label;
+    if (countsByPiece(p)) {
+      const c = lineCounts(p, qty);
+      return `${label} ${pieceText(p, qty)}${c?.boxes ? `, ${c.boxes} bx` : ""}`;
+    }
     // "SHP-748-NAT 100 SF (45 planks, 3 bx)": the counts the crew pulls by.
     const c = lineCounts(p, qty);
     const extra = [
@@ -2803,15 +2832,22 @@ function LineMath({ product, qtySF, products, onChange, displayUnit, onDisplayUn
   const box = products?.find((x) => x.id === product.boxProductId);
   const last = c.perBox && c.boxes ? Math.round((c.pieces - (c.boxes - 1) * c.perBox) * 10) / 10 : null;
   const each = [];
-  if (c.sfPerPiece) each.push(`1 ${c.piece} = ${fmtConv(c.sfPerPiece)} SF`);
-  if (c.perBox) each.push(`${fmtConv(c.perBox)} ${unitLabel(c.piece)} per box${box ? ` (${box.sku})` : ""}`);
+  const byPiece = countsByPiece(product);
+  const pieceWord = byPiece ? "pcs" : unitLabel(c.piece);
+  const linFt = byPiece ? pieceCounts(product, c.sf).linFt : null;
+  if (c.sfPerPiece && !byPiece) each.push(`1 ${c.piece} = ${fmtConv(c.sfPerPiece)} SF`);
+  if (byPiece && Number(product.lengthIn)) each.push(`1 piece = ${fmtConv(Number(product.lengthIn))} in long`);
+  if (c.perBox) each.push(`${fmtConv(c.perBox)} ${pieceWord} per box${box ? ` (${box.sku})` : ""}`);
   if (c.boxes > 1 && last != null && last < c.perBox) each.push(`last box ${fmtConv(last)}`);
   return (
     <div className="mt-1.5 px-2 py-1.5 rounded-sm" style={{ background: "#F3F5F0", border: `1px solid ${C.kraft}` }}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-        <CountField value={roundCount(c.sf)} label="SF" onCommit={(n) => set(n)} />
+        {!byPiece && <CountField value={roundCount(c.sf)} label="SF" onCommit={(n) => set(n)} />}
         {c.sfPerPiece && (
-          <CountField value={roundCount(c.pieces)} label={unitLabel(c.piece)} onCommit={(n) => set(n * c.sfPerPiece)} />
+          <CountField value={roundCount(c.pieces)} label={pieceWord} onCommit={(n) => set(n * c.sfPerPiece)} />
+        )}
+        {byPiece && linFt != null && (
+          <CountField value={Math.round(linFt)} width={70} label="lin ft" onCommit={(n) => set((n * 12 / Number(product.lengthIn)) * c.sfPerPiece)} />
         )}
         {c.sfPerBox && (
           <CountField value={c.boxes} width={60} label={c.boxes === 1 ? "box" : "boxes"} onCommit={(n) => set(Math.round(n) * c.sfPerBox)} />
@@ -5719,6 +5755,12 @@ function InventoryDetail({ product, products, invLog, onChange, onBack, onDelete
                     hand-built in the conversions list below. */}
                 <Field label="Planks per board"><input type="number" style={inputStyle} value={p.planksPerBoard ?? ""} placeholder="—" onChange={(e) => update({ planksPerBoard: e.target.value })} /></Field>
                 <Field label="Boards per box"><input type="number" style={inputStyle} value={p.boardsPerBox ?? ""} placeholder="—" onChange={(e) => update({ boardsPerBox: e.target.value })} /></Field>
+                <Field label="Orders count it in">
+                  <select style={inputStyle} value={p.countBy === "pieces" ? "pieces" : "sf"} onChange={(e) => update({ countBy: e.target.value === "pieces" ? "pieces" : "" })}>
+                    <option value="sf">Square feet</option>
+                    <option value="pieces">Pieces and linear feet (trim)</option>
+                  </select>
+                </Field>
               </div>
               {/* Which box this SKU actually packs into. Knowing a box holds
                   16 boards doesn't say which box off the shelf to grab, and
@@ -7308,7 +7350,7 @@ function WorkOrderPrintView({ wo, customer, products, onClose }) {
                     <div style={{ fontSize: 11, fontWeight: p ? 400 : 700, lineHeight: 1.25 }}>{p ? p.name : (line.desc || "Item")}</div>
                   </div>
                   <div style={{ textAlign: "right", fontSize: 10, whiteSpace: "nowrap" }}>
-                    {conversions.map((c) => `${fmtConv(c.qty)} ${unitLabel(c.unit)}`).join(" · ")}
+                    {countsByPiece(p) ? pieceText(p, line.qtySF) : conversions.map((c) => `${fmtConv(c.qty)} ${unitLabel(c.unit)}`).join(" · ")}
                   </div>
                 </div>
 
