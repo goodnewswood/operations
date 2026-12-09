@@ -11165,9 +11165,188 @@ function MyWeekTab({ tasks, onChange, team, me, workOrders, schedule, products, 
   );
 }
 
+/* Calendar view of the schedule (Leo, Dec 9): each day shows the jobs
+   being worked and who is on them, plus orders due to ship that day. It
+   reads and writes the same schedule rows as the crew grid (one row per
+   person per day per job), so both views always agree. */
+const JOB_COLORS = ["#7E2F21", "#4A5D3A", "#3F5A7A", "#B8862B", "#7A4A6E", "#A65D21", "#2F6B6B", "#5B4A3A"];
+const jobColor = (id) => {
+  if (!id || id === NO_JOB) return C.kraft;
+  let h = 0;
+  for (const ch of String(id)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return JOB_COLORS[h % JOB_COLORS.length];
+};
+const monthStart = (dayStr) => `${dayStr.slice(0, 7)}-01`;
+const addMonths = (dayStr, n) => {
+  const d = new Date(`${monthStart(dayStr)}T12:00:00`);
+  d.setMonth(d.getMonth() + n);
+  return localDay(d.toISOString()).slice(0, 7) + "-01";
+};
+
+// One job on one day: tick who's on it and how long. Saving replaces that
+// job's rows for the day, keeping each person's note.
+function JobDayEditor({ start, team, workOrders, onSave, onDelete, onClose }) {
+  useBackLayer(true, onClose);
+  const [date, setDate] = useState(start.date);
+  const [job, setJob] = useState(start.workOrderId || NO_JOB);
+  const [hours, setHours] = useState(() => Object.fromEntries(start.rows.map((r) => [r.person, String(r.hours ?? SHIFT_HOURS)])));
+  const people = [...new Set([...(team || []), ...start.rows.map((r) => r.person)])].filter(Boolean);
+  const jobs = (workOrders || []).filter((w) => !w.archived && (ACTIVE_WO_STATUSES.includes(w.status) || w.id === start.workOrderId));
+  const toggle = (p) => setHours((h) => { const n = { ...h }; if (p in n) delete n[p]; else n[p] = String(SHIFT_HOURS); return n; });
+  const picked = Object.keys(hours);
+  return (
+    <div className="fixed inset-0 z-50 overflow-auto p-4" style={{ background: "rgba(34,29,25,0.6)" }}>
+      <div className="rounded-sm p-5 w-full max-w-md mx-auto my-8" style={{ background: C.panel }}>
+        <div className="flex items-center justify-between mb-4">
+          <div style={{ fontWeight: 800, fontSize: 16 }}>{start.rows.length ? "Edit this job's day" : "Plan a job"}</div>
+          <CloseBtn onClose={onClose} />
+        </div>
+        <div className="flex flex-wrap gap-3">
+          <Field label="Day" w={170}><input type="date" style={inputStyle} value={date} onChange={(e) => setDate(e.target.value)} /></Field>
+        </div>
+        <Field label="Job">
+          <select style={inputStyle} value={job} onChange={(e) => setJob(e.target.value)}>
+            <option value={NO_JOB}>Shop work, no order</option>
+            {jobs.map((w) => <option key={w.id} value={w.id}>{w.number} · {woTitle(w) || w.customerName || "Untitled job"}</option>)}
+          </select>
+        </Field>
+        <div style={{ fontFamily: MONO, fontSize: 11, color: C.faint, fontWeight: 700, margin: "12px 0 6px" }}>WHO'S ON IT</div>
+        {people.length === 0 && <div className="text-sm" style={{ color: C.faint }}>Nobody on the roster yet. Add crew under Settings.</div>}
+        <div className="space-y-1.5">
+          {people.map((p) => (
+            <div key={p} className="flex items-center gap-2">
+              <label className="flex items-center gap-2 flex-1 cursor-pointer" style={{ fontWeight: p in hours ? 700 : 400 }}>
+                <input type="checkbox" checked={p in hours} onChange={() => toggle(p)} /> {p}
+              </label>
+              {p in hours && (
+                <>
+                  <input type="number" step="0.5" min="0" style={{ ...inputStyle, width: 70 }} value={hours[p]} onChange={(e) => setHours({ ...hours, [p]: e.target.value })} />
+                  <span style={{ fontSize: 12, color: C.faint }}>h</span>
+                </>
+              )}
+            </div>
+          ))}
+        </div>
+        <div className="mt-4 flex gap-2 flex-wrap">
+          <Btn kind="primary" big disabled={!date || !picked.length} onClick={() => onSave({ date, workOrderId: job, hours })}><Check size={16} /> Save</Btn>
+          {start.rows.length > 0 && <Btn onClick={onDelete}><Trash2 size={14} /> Take this job off the day</Btn>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ScheduleCalendar({ schedule, onChange, team, workOrders, onOpenWO }) {
+  const [month, setMonth] = useState(monthStart(today()));
+  const [editing, setEditing] = useState(null);
+  const first = weekStart(month);
+  const lastOfMonth = addDays(addMonths(month, 1), -1);
+  const weeks = Math.ceil((Math.round((new Date(`${lastOfMonth}T12:00:00`) - new Date(`${first}T12:00:00`)) / 86400000) + 1) / 7);
+  const days = Array.from({ length: weeks * 7 }, (_, i) => addDays(first, i));
+  const woById = Object.fromEntries((workOrders || []).map((w) => [w.id, w]));
+  const jobName = (id) => {
+    if (!id || id === NO_JOB) return "Shop work";
+    const w = woById[id];
+    return w ? (woTitle(w) || w.customerName || w.number) : "Order since removed";
+  };
+  // Jobs on a day, each with who's on it, biggest first.
+  const jobsOn = (d) => {
+    const m = {};
+    (schedule || []).filter((r) => r.date === d).forEach((r) => {
+      const k = r.workOrderId || NO_JOB;
+      (m[k] = m[k] || []).push(r);
+    });
+    return Object.entries(m).map(([id, rows]) => ({ id, rows })).sort((a, b) => scheduleHours(b.rows) - scheduleHours(a.rows));
+  };
+  // Orders due out that day (ship date, or ready-by when there's no ship date).
+  const dueOn = (d) => (workOrders || []).filter((w) => !w.archived && w.status !== "shipped" && (w.shipDate || w.readyByDate) === d);
+
+  const save = ({ date, workOrderId, hours }) => {
+    const old = editing.rows;
+    const keep = (schedule || []).filter((r) => !old.some((o) => o.id === r.id));
+    const now = new Date().toISOString();
+    const fresh = Object.entries(hours).map(([person, h]) => {
+      const was = old.find((o) => o.person === person);
+      return { ...(was || {}), id: was?.id || uid(), person, date, workOrderId: workOrderId || NO_JOB, hours: Number(h) || 0, note: was?.note || "", at: was?.at || now };
+    });
+    onChange([...fresh, ...keep]);
+    setEditing(null);
+  };
+  const remove = () => {
+    const ids = new Set(editing.rows.map((r) => r.id));
+    onChange((schedule || []).filter((r) => !ids.has(r.id)));
+    setEditing(null);
+  };
+
+  const label = new Date(`${month}T12:00:00`).toLocaleDateString("en-US", { month: "long", year: "numeric" });
+  const thisMonth = month.slice(0, 7);
+  return (
+    <div>
+      <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
+        <div style={{ fontWeight: 800, fontSize: 16 }}>{label}</div>
+        <div className="flex items-center gap-2">
+          <Btn onClick={() => setMonth(addMonths(month, -1))}><ChevronLeft size={14} /> Previous</Btn>
+          <Btn onClick={() => setMonth(monthStart(today()))}>This month</Btn>
+          <Btn onClick={() => setMonth(addMonths(month, 1))}>Next <ChevronLeft size={14} style={{ transform: "rotate(180deg)" }} /></Btn>
+        </div>
+      </div>
+      <div className="hidden md:grid grid-cols-7 gap-px mb-px" style={{ fontFamily: MONO, fontSize: 11, color: C.faint, fontWeight: 700 }}>
+        {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => <div key={d} className="px-2 py-1">{d}</div>)}
+      </div>
+      {/* A month grid on a wide screen, a list of days on a phone. */}
+      <div className="grid grid-cols-1 md:grid-cols-7 gap-px rounded-sm overflow-hidden" style={{ background: C.kraftDark, border: `1px solid ${C.kraftDark}` }}>
+        {days.map((d) => {
+          const inMonth = d.slice(0, 7) === thisMonth;
+          const jobs = jobsOn(d);
+          const due = dueOn(d);
+          const isToday = d === today();
+          // On a phone the list starts at today, so past days don't push this week down.
+          const pastOnPhone = d < today() && thisMonth === today().slice(0, 7);
+          return (
+            <div key={d} className={`p-1.5 md:min-h-28 ${inMonth && !pastOnPhone ? "" : "hidden md:block"}`}
+              style={{ background: isToday ? "#FBF6EC" : C.panel, opacity: inMonth ? 1 : 0.5 }}>
+              <div className="flex items-center justify-between mb-1">
+                <span style={{ fontFamily: MONO, fontSize: 11, fontWeight: 800, color: isToday ? C.redwood : C.ink }}>
+                  <span className="md:hidden">{dayLabel(d)}</span>
+                  <span className="hidden md:inline">{Number(d.slice(8))}</span>
+                </span>
+                <button onClick={() => setEditing({ date: d, workOrderId: NO_JOB, rows: [] })} title={`Plan a job for ${dayLabel(d)}`}
+                  className="rounded-sm px-1.5 hover:opacity-70" style={{ border: `1px dashed ${C.kraftDark}`, color: C.faint, fontSize: 11 }}>+</button>
+              </div>
+              {jobs.map((j) => (
+                <button key={j.id} onClick={() => setEditing({ date: d, workOrderId: j.id, rows: j.rows })}
+                  title={`${jobName(j.id)}: ${j.rows.map((r) => `${r.person} ${fmtHours(r.hours)} h`).join(", ")}`}
+                  className="block w-full text-left rounded-sm px-1.5 py-1 mb-1 hover:opacity-85"
+                  style={{ background: jobColor(j.id), color: j.id === NO_JOB ? C.ink : "#fff", fontSize: 11, lineHeight: 1.35 }}>
+                  <div style={{ fontWeight: 800, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{jobName(j.id)}</div>
+                  <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", opacity: 0.9 }}>{j.rows.map((r) => r.person).join(", ")}</div>
+                </button>
+              ))}
+              {due.map((w) => (
+                <button key={w.id} onClick={() => onOpenWO && onOpenWO(w.id)} title="Due out this day"
+                  className="block w-full text-left px-1 hover:underline" style={{ fontSize: 10.5, color: C.redwood, fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  Ships: {woTitle(w) || w.customerName || w.number}
+                </button>
+              ))}
+              {inMonth && !jobs.length && !due.length && <div className="md:hidden" style={{ fontSize: 11, color: C.faint }}>Nothing planned</div>}
+            </div>
+          );
+        })}
+      </div>
+      <div className="mt-2" style={{ fontSize: 11, color: C.faint }}>Tap + to plan a job on a day, or tap a job to change who's on it. Red "Ships" lines are orders due out that day.</div>
+      {editing && (
+        <JobDayEditor start={editing} team={team} workOrders={workOrders} onSave={save} onDelete={remove} onClose={() => setEditing(null)} />
+      )}
+    </div>
+  );
+}
+
 function ScheduleTab({ schedule, onChange, team, workOrders, me, onOpenWO }) {
   const [anchor, setAnchor] = useState(today());
   const [editing, setEditing] = useState(null);
+  // Calendar (by job) or the crew grid (by person). Remembered on this device.
+  const [view, setViewState] = useState(() => { try { return localStorage.getItem("gnws-schedule-view") || "calendar"; } catch { return "calendar"; } });
+  const setView = (v) => { setViewState(v); try { localStorage.setItem("gnws-schedule-view", v); } catch { /* fine without it */ } };
   const days = Array.from({ length: 7 }, (_, i) => addDays(weekStart(anchor), i));
   const weekRows = (schedule || []).filter((r) => days.includes(r.date));
   const jobName = (id) => {
@@ -11194,8 +11373,28 @@ function ScheduleTab({ schedule, onChange, team, workOrders, me, onOpenWO }) {
   const hcell = { padding: "6px 8px", fontFamily: MONO, fontSize: 11, color: C.faint, fontWeight: 700, borderBottom: `1px solid ${C.kraftDark}`, textAlign: "center", whiteSpace: "nowrap" };
   const cell = { padding: "5px 6px", borderBottom: `1px solid ${C.kraft}`, fontSize: 12, textAlign: "center" };
 
+  const viewSwitch = (
+    <div className="inline-flex rounded-sm overflow-hidden" style={{ border: `1px solid ${C.kraftDark}` }}>
+      {[["calendar", "Calendar"], ["crew", "By crew"]].map(([id, lbl]) => (
+        <button key={id} onClick={() => setView(id)} className="px-3 py-1.5 text-sm"
+          style={{ fontWeight: 700, background: view === id ? C.ink : C.panel, color: view === id ? "#fff" : C.ink }}>{lbl}</button>
+      ))}
+    </div>
+  );
+
+  if (view === "calendar") return (
+    <div className="max-w-6xl mx-auto">
+      <div className="flex items-center justify-between flex-wrap gap-2 mb-4">
+        <div style={{ fontWeight: 800, fontSize: 18 }}>Schedule</div>
+        {viewSwitch}
+      </div>
+      <ScheduleCalendar schedule={schedule} onChange={onChange} team={team} workOrders={workOrders} onOpenWO={onOpenWO} />
+    </div>
+  );
+
   return (
     <div className="max-w-6xl mx-auto">
+      <div className="mb-3">{viewSwitch}</div>
       <div className="flex items-center justify-between flex-wrap gap-2 mb-4">
         <div>
           <div style={{ fontWeight: 800, fontSize: 18 }}>Schedule</div>
