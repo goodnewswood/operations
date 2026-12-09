@@ -2391,6 +2391,25 @@ const byBoardRank = (a, b) => {
   return ca < cb ? -1 : ca > cb ? 1 : 0;
 };
 
+// One priority list for the whole shop (Ero, Dec 9): #1 is the job to do
+// first no matter what stage it's in. Every job still being worked (open,
+// sorting, milling) has a place; once it's packed it's done and drops off
+// the list. Jobs nobody has placed yet line up
+// after the placed ones by ready date, earliest first, the usual default.
+const QUEUE_STATUSES = ["not_started", "sorting", "milling"];
+const inQueue = (w) => !w.archived && QUEUE_STATUSES.includes(w.status || "not_started");
+function shopQueue(workOrders) {
+  const date = (w) => w.readyByDate || w.shipDate || "9999-12-31";
+  return (workOrders || []).filter(inQueue).slice().sort((a, b) => {
+    const A = Number.isFinite(a.priority) ? a.priority : Infinity;
+    const B = Number.isFinite(b.priority) ? b.priority : Infinity;
+    if (A !== B) return A - B;
+    if (date(a) !== date(b)) return date(a) < date(b) ? -1 : 1;
+    const ca = createdKey(a), cb = createdKey(b);
+    return ca < cb ? -1 : ca > cb ? 1 : 0;
+  }).map((w) => w.id);
+}
+
 /* Kanban view of the shop floor: one column per pipeline stage. Drag a
    card to another column to move the job along, or up and down inside a
    column to put jobs in the order they should run. Same board the office
@@ -2399,7 +2418,7 @@ const byBoardRank = (a, b) => {
    Cards lead with the job title. The WO number stays on each card as a
    hidden element (hovering shows it): it's a filing number, not what
    anyone reads the board by. */
-function WorkOrderKanban({ ranked = true, workOrders, products, goals, onOpen, onMove, onToggleStar, shippedCap = SHIPPED_ON_BOARD, shipWarning }) {
+function WorkOrderKanban({ ranked = true, queue = [], onReprioritize, workOrders, products, goals, onOpen, onMove, onToggleStar, shippedCap = SHIPPED_ON_BOARD, shipWarning }) {
   const [draggedId, setDraggedId] = useState(null);
   // Tap a card to pick it up, then drag it or use the stage buttons. Tap
   // it again to open it. A card that isn't picked up never moves, so
@@ -2423,24 +2442,16 @@ function WorkOrderKanban({ ranked = true, workOrders, products, goals, onOpen, o
   // own queue in order. Up/down nudges a card one place; "by date" sorts a
   // whole column by ready date, earliest (and late) first, the standard
   // starting point before anyone hand-tunes it.
-  const columnIds = (status) => workOrders.filter((x) => (x.status || "not_started") === status).map((x) => x.id);
+  // Changed Dec 9 to one list for the whole board: the number is the
+  // job's place in the shop-wide queue, and up/down trade places with the
+  // job just ahead or behind it, whatever stage that one is in.
+  const placeOf = (w) => queue.indexOf(w.id);
   const nudge = (w, dir) => {
-    const status = w.status || "not_started";
-    const ids = columnIds(status);
+    const ids = queue.slice();
     const i = ids.indexOf(w.id), j = i + dir;
     if (i < 0 || j < 0 || j >= ids.length) return;
     [ids[i], ids[j]] = [ids[j], ids[i]];
-    onMove(w.id, status, ids);
-  };
-  const sortByDate = (status) => {
-    const col = workOrders.filter((x) => (x.status || "not_started") === status);
-    if (col.length < 2) return;
-    const ids = col.slice().sort((a, b) => {
-      const da = a.readyByDate || a.shipDate || "9999", db = b.readyByDate || b.shipDate || "9999";
-      if (da !== db) return da < db ? -1 : 1;
-      return (b.starred ? 1 : 0) - (a.starred ? 1 : 0);
-    }).map((x) => x.id);
-    onMove(ids[0], status, ids);
+    onReprioritize?.(ids);
   };
   // Where the dragged card would land: which column, and the card it
   // would sit in front of (null means the bottom of that column).
@@ -2472,6 +2483,18 @@ function WorkOrderKanban({ ranked = true, workOrders, products, goals, onOpen, o
     const at = beforeId ? ids.indexOf(beforeId) : -1;
     ids.splice(at < 0 ? ids.length : at, 0, dragged);
     onMove(dragged, status, ids);
+    // Its place in the shop-wide line: in front of the card it was dropped
+    // on, or just behind the last job in that column.
+    if (QUEUE_STATUSES.includes(status) && queue.includes(dragged)) {
+      const q = queue.filter((x) => x !== dragged);
+      let k = beforeId ? q.indexOf(beforeId) : -1;
+      if (k < 0) {
+        const last = ids.filter((x) => x !== dragged && q.includes(x)).map((x) => q.indexOf(x));
+        k = last.length ? Math.max(...last) + 1 : q.length;
+      }
+      q.splice(k, 0, dragged);
+      if (q.join() !== queue.join()) onReprioritize?.(q);
+    }
     finish();
   };
 
@@ -2580,17 +2603,12 @@ function WorkOrderKanban({ ranked = true, workOrders, products, goals, onOpen, o
                 {STATUS_LABEL[status].toUpperCase()}
               </span>
               <span className="flex items-center gap-2">
-                {ranked && status !== "shipped" && all.length > 1 && (
-                  <button type="button" onClick={(e) => { e.stopPropagation(); sortByDate(status); }}
-                    title="Put this column in ready-date order, earliest first" className="underline"
-                    style={{ fontFamily: MONO, fontSize: 10, color: C.faint }}>by date</button>
-                )}
                 <span style={{ fontFamily: MONO, fontSize: 12, fontWeight: 800 }}>{all.length}</span>
               </span>
             </div>
             <div className="p-2 space-y-2">
               {col.length === 0 && <div className="text-center py-4 text-xs" style={{ color: C.faint }}>—</div>}
-              {col.map((w, place) => {
+              {col.map((w) => {
                 const late = w.readyByDate && w.readyByDate < today() && status !== "shipped";
                 const title = woTitle(w);
                 const urgent = !!w.starred || woDueThisWeek(w);
@@ -2626,11 +2644,11 @@ function WorkOrderKanban({ ranked = true, workOrders, products, goals, onOpen, o
                     <span className="sr-only">{w.number}</span>
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-start gap-1.5">
-                        {ranked && status !== "shipped" && (
-                          <span title={`Number ${place + 1} in ${STATUS_LABEL[status]}`}
+                        {ranked && placeOf(w) >= 0 && (
+                          <span title={`Number ${placeOf(w) + 1} in the shop`}
                             className="shrink-0 rounded-full flex items-center justify-center"
-                            style={{ width: 20, height: 20, marginTop: -1, fontFamily: MONO, fontSize: 11, fontWeight: 900, background: place === 0 ? color : "transparent", color: place === 0 ? "#fff" : C.ink, border: `1.5px solid ${color}` }}>
-                            {place + 1}
+                            style={{ minWidth: 22, height: 22, padding: "0 4px", marginTop: -2, fontFamily: MONO, fontSize: 11, fontWeight: 900, background: placeOf(w) < 3 ? C.redwood : "transparent", color: placeOf(w) < 3 ? "#fff" : C.ink, border: `1.5px solid ${placeOf(w) < 3 ? C.redwood : C.kraftDark}` }}>
+                            {placeOf(w) + 1}
                           </span>
                         )}
                         <div style={{ fontWeight: 800, fontSize: 13, lineHeight: 1.25 }}>{title || w.customerName || "Untitled job"}</div>
@@ -2679,14 +2697,14 @@ function WorkOrderKanban({ ranked = true, workOrders, products, goals, onOpen, o
                             </button>
                           </div>
                           <div className="flex items-center justify-between gap-2">
-                            {ranked && status !== "shipped" ? (
+                            {ranked && QUEUE_STATUSES.includes(status) ? (
                               <span className="flex items-center gap-1">
-                                <button type="button" disabled={place === 0} onClick={() => nudge(w, -1)} title="Do this one sooner"
-                                  className="px-2 py-1 rounded-sm" style={{ border: `1px solid ${C.kraftDark}`, opacity: place === 0 ? 0.3 : 1, lineHeight: 0 }}>
+                                <button type="button" disabled={placeOf(w) <= 0} onClick={() => nudge(w, -1)} title="Do this one sooner"
+                                  className="px-2 py-1 rounded-sm" style={{ border: `1px solid ${C.kraftDark}`, opacity: placeOf(w) <= 0 ? 0.3 : 1, lineHeight: 0 }}>
                                   <ChevronUp size={14} />
                                 </button>
-                                <button type="button" disabled={place === col.length - 1} onClick={() => nudge(w, 1)} title="Do this one later"
-                                  className="px-2 py-1 rounded-sm" style={{ border: `1px solid ${C.kraftDark}`, opacity: place === col.length - 1 ? 0.3 : 1, lineHeight: 0 }}>
+                                <button type="button" disabled={placeOf(w) >= queue.length - 1} onClick={() => nudge(w, 1)} title="Do this one later"
+                                  className="px-2 py-1 rounded-sm" style={{ border: `1px solid ${C.kraftDark}`, opacity: placeOf(w) >= queue.length - 1 ? 0.3 : 1, lineHeight: 0 }}>
                                   <ChevronDown size={14} />
                                 </button>
                                 <span style={{ fontFamily: MONO, fontSize: 10, color: C.faint }}>or drag</span>
@@ -2755,7 +2773,7 @@ const byReadyDate = (a, b) => {
   return ca < cb ? -1 : ca > cb ? 1 : 0;
 };
 
-function WorkOrderBoard({ workOrders, customers, products, goals, onOpen, onNew, onImport, onPushThrough, onMove, onToggleStar }) {
+function WorkOrderBoard({ workOrders, customers, products, goals, onOpen, onNew, onImport, onPushThrough, onMove, onToggleStar, onReprioritize }) {
   const [filter, setFilter] = useState("active");
   // Board is what the floor actually reads — the pipeline, not a wall of
   // cards. The choice sticks so switching to Cards isn't undone on reload.
@@ -2782,7 +2800,7 @@ function WorkOrderBoard({ workOrders, customers, products, goals, onOpen, onNew,
     .filter((w) => (filter === "active" ? w.status !== "shipped" || shippedRecently(w) : true))
     .slice()
     .sort(sort === "ready" ? byReadyDate
-      : sort === "manual" ? byBoardRank
+      : sort === "manual" ? ((q) => (a, b) => (q.indexOf(a.id) + 1 || Infinity) - (q.indexOf(b.id) + 1 || Infinity) || byBoardRank(a, b))(shopQueue(workOrders))
       : sort === "number" ? (a, b) => String(b.number || "").localeCompare(String(a.number || ""))
       : (a, b) => String(b.date || "").localeCompare(String(a.date || "")));
 
@@ -2823,8 +2841,22 @@ function WorkOrderBoard({ workOrders, customers, products, goals, onOpen, onNew,
         </div>
       </div>
 
+      {view === "board" && sort === "manual" && (
+        <div className="flex items-center gap-2 mb-2" style={{ fontFamily: MONO, fontSize: 11, color: C.faint }}>
+          <span>Numbers are the order to work every job in, 1 first, until it's packed.</span>
+          <button type="button" className="underline" title="Line up every open job by ready date, earliest first. Then nudge the few that need to jump."
+            onClick={() => onReprioritize(workOrders.filter(inQueue).slice().sort((a, b) => {
+              const da = a.readyByDate || a.shipDate || "9999", db = b.readyByDate || b.shipDate || "9999";
+              if (da !== db) return da < db ? -1 : 1;
+              return (b.starred ? 1 : 0) - (a.starred ? 1 : 0);
+            }).map((w) => w.id))}>
+            Re-number all by ready date
+          </button>
+        </div>
+      )}
       {view === "board" && (
-        <WorkOrderKanban ranked={sort === "manual"}
+        <WorkOrderKanban ranked={sort === "manual"} queue={shopQueue(workOrders)}
+          onReprioritize={(ids) => { onReprioritize(ids); setSort("manual"); }}
           workOrders={shown} products={products} goals={goals} onOpen={onOpen} onToggleStar={onToggleStar}
           shippedCap={filter === "active" ? SHIPPED_ON_BOARD : Infinity}
           shipWarning={(w) => (w.status === "packed" || w.status === "milling" ? shipBlock(w, customers.find((c) => c.id === w.customerId)) : "")}
@@ -13512,7 +13544,11 @@ export default function App() {
               onStopAndLog={startWork} onUpdateSort={updateSortEntry} runs={runs} workOrders={workOrders}
             />
           ) : (
-            <WorkOrderBoard workOrders={workOrders} customers={customers} products={products} goals={goals} onOpen={(id) => setActiveWOId(id)} onNew={newWorkOrder} onImport={() => setImportOpen(true)} onPushThrough={pushWOThrough}
+            <WorkOrderBoard workOrders={workOrders} customers={customers} products={products} goals={goals} onOpen={(id) => setActiveWOId(id)}
+              onReprioritize={(ids) => setWorkOrders(workOrders.map((w) => {
+                const k = ids.indexOf(w.id);
+                return k < 0 || w.priority === k ? w : { ...w, priority: k };
+              }))} onNew={newWorkOrder} onImport={() => setImportOpen(true)} onPushThrough={pushWOThrough}
               onMove={(id, status, orderedIds) => {
                 // A move between columns shows up as a status change on
                 // its own. A drag within one only reorders the cards, which
