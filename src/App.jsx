@@ -2742,6 +2742,9 @@ function woLineSummary(wo, products, max = 3) {
     const label = p?.sku || (l.desc || "").trim() || "—";
     const qty = Number(l.qtySF) || 0;
     if (isService(p)) return qty ? `${label} × ${fmtConv(qty)}` : label;
+    // A line typed in by hand with no product (samples, one-offs) counted
+    // in pieces reads as pieces, not square feet.
+    if (!p && l.displayUnit === "ea") return qty ? `${label} × ${fmtConv(qty)}` : label;
     if (!qty) return label;
     if (countsByPiece(p)) {
       const c = lineCounts(p, qty);
