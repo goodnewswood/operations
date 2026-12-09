@@ -116,7 +116,7 @@ function carryWorkOrderUp(before, after, { workOrders, salesOrders, setSalesOrde
 
 /* ---------------- Seed data ---------------- */
 
-const SEED_TEAM = ["Ero", "Leo", "Matt", "Will", "Yoshi", "Daniel H"];
+const SEED_TEAM = ["Ero", "Leo", "Matt", "Will", "Daniel H"];
 
 const SEED_CUSTOMERS = [
   {
@@ -5252,10 +5252,32 @@ function SettingsModal({ team, onAddTeamMember, onRemoveTeamMember, goals, onGoa
             {team.map((name) => (
               <div key={name} className="flex items-center justify-between px-3 py-1.5 rounded-sm text-sm" style={{ background: C.paper }}>
                 <span>{name}</span>
-                <button onClick={() => onRemoveTeamMember(name)} className="opacity-40 hover:opacity-100"><Trash2 size={13} /></button>
+                <button
+                  title="Move to former crew. Their logged work and hours stay in the app."
+                  onClick={() => { onRemoveTeamMember(name); onGoalsChange({ ...goals, formerCrew: [...new Set([...(goals?.formerCrew || []), name])] }); }}
+                  className="opacity-40 hover:opacity-100 text-xs flex items-center gap-1" style={{ fontFamily: MONO }}
+                >
+                  <Archive size={13} /> archive
+                </button>
               </div>
             ))}
           </div>
+          {(goals?.formerCrew || []).length > 0 && (
+            <div className="mb-2">
+              <div className="text-xs mb-1" style={{ color: C.faint, fontFamily: MONO }}>FORMER CREW · their work history stays in reports and the work log</div>
+              <div className="flex flex-wrap gap-1.5">
+                {goals.formerCrew.map((name) => (
+                  <span key={name} className="px-2 py-1 rounded-sm text-xs flex items-center gap-1.5" style={{ border: `1px solid ${C.kraftDark}`, color: C.faint }}>
+                    {name}
+                    <button
+                      title="Bring back to the team" className="underline"
+                      onClick={() => { onAddTeamMember(name); onGoalsChange({ ...goals, formerCrew: goals.formerCrew.filter((n) => n !== name) }); }}
+                    >restore</button>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="flex items-center gap-2">
             <input
               style={{ ...inputStyle, flex: 1 }} value={newName} onChange={(e) => setNewName(e.target.value)}
@@ -9123,7 +9145,7 @@ function NewVersionBar() {
    who, which step, which order, how long, how many boards. Any entry can
    be fixed (time, crew, step, order, counts) or deleted, and time that
    never got clocked can be added by hand. */
-function WorkLogView({ sortLog, products, workOrders, team, onAddTeamMember, onProductsChange, onUpdateSort, onDeleteSort, onAddEntry, onOpenWO }) {
+function WorkLogView({ sortLog, products, workOrders, team, formerCrew = [], onAddTeamMember, onProductsChange, onUpdateSort, onDeleteSort, onAddEntry, onOpenWO }) {
   const [from, setFrom] = useState(addDays(today(), -14));
   const [to, setTo] = useState(today());
   const [person, setPerson] = useState("");
@@ -9131,7 +9153,11 @@ function WorkLogView({ sortLog, products, workOrders, team, onAddTeamMember, onP
   const [editing, setEditing] = useState(null);
   const [adding, setAdding] = useState(false);
   const [limit, setLimit] = useState(60);
-  const people = [...new Set((sortLog || []).flatMap((e) => (e.crew?.length ? e.crew : String(e.by || "").split(" + ")).filter(Boolean)))].sort();
+  // People who've moved on stay in the history but drop to a "Former crew"
+  // group at the bottom of the picker (Ero, Dec 9).
+  const allPeople = [...new Set((sortLog || []).flatMap((e) => (e.crew?.length ? e.crew : String(e.by || "").split(" + ")).filter(Boolean)))].sort();
+  const people = allPeople.filter((n) => !formerCrew.includes(n));
+  const formerPeople = allPeople.filter((n) => formerCrew.includes(n));
   const rows = (sortLog || [])
     .filter((e) => (!from || (e.date || "") >= from) && (!to || (e.date || "") <= to))
     .filter((e) => !step || logStep(e) === step)
@@ -9151,6 +9177,11 @@ function WorkLogView({ sortLog, products, workOrders, team, onAddTeamMember, onP
           <select style={sel} value={person} onChange={(e) => setPerson(e.target.value)}>
             <option value="">Everyone</option>
             {people.map((n) => <option key={n} value={n}>{n}</option>)}
+            {formerPeople.length > 0 && (
+              <optgroup label="Former crew">
+                {formerPeople.map((n) => <option key={n} value={n}>{n}</option>)}
+              </optgroup>
+            )}
           </select>
         </Field>
         <Field label="Step" w={130}>
@@ -13432,7 +13463,7 @@ export default function App() {
         {tab === "work" && workSubTab === "log" && (
           <WorkLogView
             sortLog={sortLog} products={products} workOrders={workOrders}
-            team={team} onAddTeamMember={addTeamMember}
+            team={team} formerCrew={goals?.formerCrew || []} onAddTeamMember={addTeamMember}
             onProductsChange={(v) => setProductsLogged(v, { reason: "work", by: whoWorking })}
             onUpdateSort={updateSortEntry} onDeleteSort={deleteSortEntry}
             onAddEntry={(entry) => {
