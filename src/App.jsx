@@ -8357,7 +8357,8 @@ function vendorPriceFor(supplier, sku, painted) {
 const poGoodsTotal = (po) => (po.lines || []).reduce((s, l) => s + (Number(l.cost) || 0), 0);
 const poLandedTotal = (po) => poGoodsTotal(po) + (Number(po.shippingCost) || 0);
 
-function NewPurchaseOrderModal({ suppliers, products, editingPO, receivingPO, onClose, onCreate, onUpdate, onReceive }) {
+function NewPurchaseOrderModal({ suppliers, products, editingPO, receivingPO, onClose, onCreate, onUpdate, onReceive, countedSince = "" }) {
+  const [alreadyCounted, setAlreadyCounted] = useState(!!countedSince);
   // New lines start empty and make you choose — pre-selecting a SKU meant a
   // half-filled line could be submitted as whatever happened to be default.
   const blankLine = () => ({ key: uid(), item: "", other: false, boardCount: "", copies: "1", costPerBoard: "", painted: false });
@@ -8528,7 +8529,7 @@ function NewPurchaseOrderModal({ suppliers, products, editingPO, receivingPO, on
       status: isReceiving ? "received" : (sourcePO?.status || "received"),
       ...(sourcePO ? { number } : {}),
     };
-    if (isReceiving) onReceive({ original: receivingPO, po, units: createdUnits, boardsBySize });
+    if (isReceiving) onReceive({ original: receivingPO, po, units: createdUnits, boardsBySize, alreadyCounted });
     else if (isEditing) onUpdate({ original: editingPO, po, units: createdUnits, boardsBySize });
     else onCreate({ po, units: createdUnits, boardsBySize });
   };
@@ -8543,8 +8544,18 @@ function NewPurchaseOrderModal({ suppliers, products, editingPO, receivingPO, on
 
         {isReceiving && (
           <div className="mb-3 text-sm rounded-sm px-3 py-2" style={{ background: C.paper, border: `1px solid ${C.kraftDark}`, color: C.faint }}>
-            Confirm what actually showed up — adjust quantities below if they differ from what was ordered. Submitting will print labels and add this material to on-hand stock.
+            Confirm what actually showed up — adjust quantities below if they differ from what was ordered. Submitting will print labels and {alreadyCounted ? "mark it received without changing on-hand stock." : "add this material to on-hand stock."}
           </div>
+        )}
+        {isReceiving && (
+          <label className="mb-3 flex items-start gap-2 text-sm rounded-sm px-3 py-2 cursor-pointer"
+            style={{ background: alreadyCounted ? "#FFF6DD" : C.paper, border: `1px solid ${alreadyCounted ? C.gold : C.kraftDark}` }}>
+            <input type="checkbox" className="mt-0.5" checked={alreadyCounted} onChange={(e) => setAlreadyCounted(e.target.checked)} />
+            <span>
+              <strong>Already in our inventory count.</strong> It arrived before we last counted, so don't add it to on-hand again.
+              {countedSince && <span style={{ color: C.faint }}> These items were counted {countedSince}, after this shipment's date, so this is checked for you.</span>}
+            </span>
+          </label>
         )}
 
         {sourcePO && (
@@ -8694,7 +8705,7 @@ function NewPurchaseOrderModal({ suppliers, products, editingPO, receivingPO, on
 }
 
 
-function ReceivingTab({ suppliers, purchaseOrders, onPOChange, units, onUnitsChange, products, onProductsChange, runGrouped }) {
+function ReceivingTab({ suppliers, purchaseOrders, onPOChange, units, onUnitsChange, products, onProductsChange, runGrouped, invLog = [] }) {
   const [printUnits, setPrintUnits] = useState(null);
   /* Payment is its own small edit on purpose. Going through the edit form
      would regenerate this PO's pallet units with fresh ids, which would
@@ -8789,14 +8800,19 @@ function ReceivingTab({ suppliers, purchaseOrders, onPOChange, units, onUnitsCha
   // what was originally ordered), bumps on-hand, and flips status —
   // mirrors handleCreatePO but keeps the existing id/number instead of
   // minting a new one.
-  const handleReceivePO = ({ original, po, units: newUnits, boardsBySize }) => {
+  // "Already counted" (Ero, Dec 9): material that showed up before the
+  // last inventory count is already in on-hand, so receiving it marks the
+  // PO received and prints labels without adding it a second time.
+  const handleReceivePO = ({ original, po, units: newUnits, boardsBySize, alreadyCounted }) => {
     runGrouped(() => {
       onPOChange(purchaseOrders.map((p) => (p.id === original.id ? po : p)));
       onUnitsChange([...newUnits, ...units]);
-      onProductsChange(products.map((p) => {
-        const bump = boardsBySize[p.id];
-        return bump ? { ...p, onHand: (Number(p.onHand) || 0) + bump } : p;
-      }), { reason: "receive" });
+      if (!alreadyCounted) {
+        onProductsChange(products.map((p) => {
+          const bump = boardsBySize[p.id];
+          return bump ? { ...p, onHand: (Number(p.onHand) || 0) + bump } : p;
+        }), { reason: "receive", note: `Received ${po.number || "PO"}` });
+      }
     });
     setPrintUnits(newUnits);
     setReceivingPO(null);
@@ -8929,7 +8945,13 @@ function ReceivingTab({ suppliers, purchaseOrders, onPOChange, units, onUnitsCha
       )}
 
       {receivingPO && (
-        <NewPurchaseOrderModal suppliers={suppliers} products={products} receivingPO={receivingPO} onClose={() => setReceivingPO(null)} onReceive={handleReceivePO} />
+        <NewPurchaseOrderModal suppliers={suppliers} products={products} receivingPO={receivingPO} onClose={() => setReceivingPO(null)} onReceive={handleReceivePO}
+          countedSince={(() => {
+            const arrived = receivingPO.pickupDate || receivingPO.date || "";
+            const ids = (receivingPO.lines || []).map((l) => l.productId).filter(Boolean);
+            const counts = (invLog || []).filter((e) => e.reason === "count" && ids.includes(e.productId) && (e.at || "").slice(0, 10) >= arrived);
+            return counts.length ? counts.map((e) => e.at).sort().slice(-1)[0].slice(0, 10) : "";
+          })()} />
       )}
 
       {printUnits && printUnits.length > 0 && (
@@ -13847,8 +13869,8 @@ export default function App() {
             suppliers={suppliers}
             purchaseOrders={purchaseOrders} onPOChange={setPurchaseOrders}
             units={units} onUnitsChange={setUnits}
-            products={products} onProductsChange={(v) => setProductsLogged(v, { reason: "work", by: whoWorking })}
-            runGrouped={runGrouped}
+            products={products} onProductsChange={(v, o) => setProductsLogged(v, { reason: o?.reason || "work", by: whoWorking, note: o?.note || "" })}
+            runGrouped={runGrouped} invLog={invLog}
           />
         )}
         {exitHint && (
