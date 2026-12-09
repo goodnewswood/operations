@@ -4,7 +4,7 @@ import jsQR from "jsqr";
 import { jsPDF } from "jspdf";
 import { linePaintColor, linePaintNeed, paintStatus, paintNeeds, lowStock } from "./stock.js";
 import {
-  Plus, Trash2, ChevronLeft, Users, Package, LayoutGrid, Scissors,
+  Plus, Trash2, ChevronLeft, ChevronUp, ChevronDown, Users, Package, LayoutGrid, Scissors,
   Boxes, MapPin, AlertTriangle, Check, Clock, CircleDot, User, Copy,
   Ruler, Palette, StickyNote, ClipboardList, Truck, RefreshCw,
   Play, Pause, Square, Timer, CalendarDays, Tag, QrCode, Printer,
@@ -2399,7 +2399,7 @@ const byBoardRank = (a, b) => {
    Cards lead with the job title. The WO number stays on each card as a
    hidden element (hovering shows it): it's a filing number, not what
    anyone reads the board by. */
-function WorkOrderKanban({ workOrders, products, goals, onOpen, onMove, onToggleStar, shippedCap = SHIPPED_ON_BOARD, shipWarning }) {
+function WorkOrderKanban({ ranked = true, workOrders, products, goals, onOpen, onMove, onToggleStar, shippedCap = SHIPPED_ON_BOARD, shipWarning }) {
   const [draggedId, setDraggedId] = useState(null);
   // Tap a card to pick it up, then drag it or use the stage buttons. Tap
   // it again to open it. A card that isn't picked up never moves, so
@@ -2416,6 +2416,31 @@ function WorkOrderKanban({ workOrders, products, goals, onOpen, onMove, onToggle
     const ids = workOrders.filter((x) => (x.status || "not_started") === status && x.id !== w.id).map((x) => x.id);
     ids.push(w.id);
     onMove(w.id, status, ids);
+  };
+  // Priority within a stage (Ero, Dec 9): each column is that stage's
+  // queue, top to bottom, and the number on a card is its place in line.
+  // That's the usual shop-floor dispatch list: every work center works its
+  // own queue in order. Up/down nudges a card one place; "by date" sorts a
+  // whole column by ready date, earliest (and late) first, the standard
+  // starting point before anyone hand-tunes it.
+  const columnIds = (status) => workOrders.filter((x) => (x.status || "not_started") === status).map((x) => x.id);
+  const nudge = (w, dir) => {
+    const status = w.status || "not_started";
+    const ids = columnIds(status);
+    const i = ids.indexOf(w.id), j = i + dir;
+    if (i < 0 || j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    onMove(w.id, status, ids);
+  };
+  const sortByDate = (status) => {
+    const col = workOrders.filter((x) => (x.status || "not_started") === status);
+    if (col.length < 2) return;
+    const ids = col.slice().sort((a, b) => {
+      const da = a.readyByDate || a.shipDate || "9999", db = b.readyByDate || b.shipDate || "9999";
+      if (da !== db) return da < db ? -1 : 1;
+      return (b.starred ? 1 : 0) - (a.starred ? 1 : 0);
+    }).map((x) => x.id);
+    onMove(ids[0], status, ids);
   };
   // Where the dragged card would land: which column, and the card it
   // would sit in front of (null means the bottom of that column).
@@ -2554,11 +2579,18 @@ function WorkOrderKanban({ workOrders, products, goals, onOpen, onMove, onToggle
               <span style={{ fontFamily: MONO, fontSize: 11, letterSpacing: "0.06em", color: C.faint }}>
                 {STATUS_LABEL[status].toUpperCase()}
               </span>
-              <span style={{ fontFamily: MONO, fontSize: 12, fontWeight: 800 }}>{all.length}</span>
+              <span className="flex items-center gap-2">
+                {ranked && status !== "shipped" && all.length > 1 && (
+                  <button type="button" onClick={(e) => { e.stopPropagation(); sortByDate(status); }}
+                    title="Put this column in ready-date order, earliest first" className="underline"
+                    style={{ fontFamily: MONO, fontSize: 10, color: C.faint }}>by date</button>
+                )}
+                <span style={{ fontFamily: MONO, fontSize: 12, fontWeight: 800 }}>{all.length}</span>
+              </span>
             </div>
             <div className="p-2 space-y-2">
               {col.length === 0 && <div className="text-center py-4 text-xs" style={{ color: C.faint }}>—</div>}
-              {col.map((w) => {
+              {col.map((w, place) => {
                 const late = w.readyByDate && w.readyByDate < today() && status !== "shipped";
                 const title = woTitle(w);
                 const urgent = !!w.starred || woDueThisWeek(w);
@@ -2593,7 +2625,16 @@ function WorkOrderKanban({ workOrders, products, goals, onOpen, onMove, onToggle
                   >
                     <span className="sr-only">{w.number}</span>
                     <div className="flex items-start justify-between gap-2">
-                      <div style={{ fontWeight: 800, fontSize: 13, lineHeight: 1.25 }}>{title || w.customerName || "Untitled job"}</div>
+                      <div className="flex items-start gap-1.5">
+                        {ranked && status !== "shipped" && (
+                          <span title={`Number ${place + 1} in ${STATUS_LABEL[status]}`}
+                            className="shrink-0 rounded-full flex items-center justify-center"
+                            style={{ width: 20, height: 20, marginTop: -1, fontFamily: MONO, fontSize: 11, fontWeight: 900, background: place === 0 ? color : "transparent", color: place === 0 ? "#fff" : C.ink, border: `1.5px solid ${color}` }}>
+                            {place + 1}
+                          </span>
+                        )}
+                        <div style={{ fontWeight: 800, fontSize: 13, lineHeight: 1.25 }}>{title || w.customerName || "Untitled job"}</div>
+                      </div>
                       <div className="flex items-center gap-1 shrink-0">
                         <WoStar wo={w} onToggle={onToggleStar} size={15} />
                       </div>
@@ -2638,7 +2679,19 @@ function WorkOrderKanban({ workOrders, products, goals, onOpen, onMove, onToggle
                             </button>
                           </div>
                           <div className="flex items-center justify-between gap-2">
-                            <span style={{ fontFamily: MONO, fontSize: 10, color: C.faint }}>drag to reorder</span>
+                            {ranked && status !== "shipped" ? (
+                              <span className="flex items-center gap-1">
+                                <button type="button" disabled={place === 0} onClick={() => nudge(w, -1)} title="Do this one sooner"
+                                  className="px-2 py-1 rounded-sm" style={{ border: `1px solid ${C.kraftDark}`, opacity: place === 0 ? 0.3 : 1, lineHeight: 0 }}>
+                                  <ChevronUp size={14} />
+                                </button>
+                                <button type="button" disabled={place === col.length - 1} onClick={() => nudge(w, 1)} title="Do this one later"
+                                  className="px-2 py-1 rounded-sm" style={{ border: `1px solid ${C.kraftDark}`, opacity: place === col.length - 1 ? 0.3 : 1, lineHeight: 0 }}>
+                                  <ChevronDown size={14} />
+                                </button>
+                                <span style={{ fontFamily: MONO, fontSize: 10, color: C.faint }}>or drag</span>
+                              </span>
+                            ) : <span style={{ fontFamily: MONO, fontSize: 10, color: C.faint }}>drag to move</span>}
                             <button type="button" onClick={() => onOpen(w.id)} className="px-2 py-1 rounded-sm text-xs"
                               style={{ fontFamily: MONO, background: C.ink, color: "#fff" }}>Open</button>
                           </div>
@@ -2771,7 +2824,7 @@ function WorkOrderBoard({ workOrders, customers, products, goals, onOpen, onNew,
       </div>
 
       {view === "board" && (
-        <WorkOrderKanban
+        <WorkOrderKanban ranked={sort === "manual"}
           workOrders={shown} products={products} goals={goals} onOpen={onOpen} onToggleStar={onToggleStar}
           shippedCap={filter === "active" ? SHIPPED_ON_BOARD : Infinity}
           shipWarning={(w) => (w.status === "packed" || w.status === "milling" ? shipBlock(w, customers.find((c) => c.id === w.customerId)) : "")}
