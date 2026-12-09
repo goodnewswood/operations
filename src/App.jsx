@@ -12001,7 +12001,8 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
 
 /* ---------------- Trucks & dumps ----------------
    What we owe Ero for his dump trailer ($20 a dump) and truck ($1 a mile),
-   and Buck for dumping wood refuse at his place ($40 a dump). Anyone can log
+   and Buck for dumping wood refuse at his place ($40 a dump) and renting
+   his equipment ($150 an hour, timed with a start/stop timer). Anyone can log
    a dump; Paid takes it back off. Personal use of Ero's truck or trailer
    goes on its own tab ("Leo owes Ero") so it never mixes with what the
    business owes.
@@ -12009,7 +12010,9 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
    One list holds everything: charges, payments, and a "rates" row. Each
    charge keeps the rate it was logged at, so changing a rate later doesn't
    rewrite old charges. */
-const HAUL_DEFAULT_RATES = { eroDump: 20, buckDump: 40, mile: 1 };
+const HAUL_DEFAULT_RATES = { eroDump: 20, buckDump: 40, mile: 1, buckRental: 150 };
+// Hours to "1h 25m" for rental lines.
+const haulHours = (h) => { const m = Math.round((Number(h) || 0) * 60); return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`; };
 const haulDay = (d) => (d ? new Date(`${d}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "");
 const PAY_METHODS = ["Cash", "Check", "Venmo", "Zelle", "Other"];
 
@@ -12032,6 +12035,9 @@ function haulBalances(entries) {
 
 function haulText(e) {
   if (e.kind === "paid") return `Paid ${e.account === "buck" ? "Buck" : "Ero"}${e.method ? ` by ${/^(Venmo|Zelle)$/.test(e.method) ? e.method : e.method.toLowerCase()}` : ""}`;
+  if (e.kind === "rental") return e.endedAt || !e.startedAt
+    ? `${haulHours(e.qty)} equipment rental from Buck`
+    : `Equipment rental from Buck, running since ${fmtClock(e.startedAt)}`;
   if (e.kind === "miles") return `${num(e.qty, Number.isInteger(Number(e.qty)) ? 0 : 1)} mi in Ero's truck`;
   const n = Number(e.qty) || 1;
   return e.payee === "Buck" ? `${n > 1 ? `${n} dumps` : "Dump"} at Buck's` : `${n > 1 ? `${n} dumps` : "Dump"} with Ero's trailer`;
@@ -12049,6 +12055,44 @@ function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, o
   const [pay, setPay] = useState({});
   const [filter, setFilter] = useState("all");
   const [editRates, setEditRates] = useState(null);
+  const [rentHours, setRentHours] = useState("");
+
+  /* Buck's equipment rental timer. The running rental is a row with a start
+     time and no end, saved like everything else, so it keeps counting if
+     the app closes and shows on every phone. */
+  const running = list.find((e) => e.kind === "rental" && e.startedAt && !e.endedAt) || null;
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!running) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [running?.id]);
+  const runningHours = running ? Math.max(0, (now - new Date(running.startedAt).getTime()) / 3600000) : 0;
+  const startRental = () => {
+    if (!whoWorking || running) return;
+    onChange([{ id: uid(), kind: "rental", payee: "Buck", personal: false, qty: 0, rate: rates.buckRental, amount: 0,
+      startedAt: new Date().toISOString(), date: localDay(new Date()), by: whoWorking, note: note.trim(), at: new Date().toISOString() }, ...list]);
+    setNote("");
+  };
+  const stopRental = () => {
+    if (!running) return;
+    const end = new Date();
+    // Charged on the exact time, so it matches what the timer showed.
+    const exact = Math.max(0, (end - new Date(running.startedAt)) / 3600000);
+    const amount = Math.round(exact * (Number(running.rate) || 0) * 100) / 100;
+    onChange(list.map((e) => (e.id === running.id
+      ? { ...e, endedAt: end.toISOString(), qty: Math.round(exact * 1000) / 1000, amount }
+      : e)));
+    setFlash(`Rental stopped: ${haulHours(exact)}, ${money(amount)}`);
+    setTimeout(() => setFlash(""), 3500);
+  };
+  // For when nobody started the timer: type the hours in.
+  const addRentalHours = () => {
+    const h = Number(rentHours);
+    if (!(h > 0)) return;
+    log({ kind: "rental", payee: "Buck", qty: h, rate: rates.buckRental, personal: false });
+    setRentHours("");
+  };
 
   const bal = haulBalances(list);
   const accounts = Object.keys(bal).filter((a) => a === "ero" || a === "buck" || Math.abs(bal[a]) > 0.004 ||
@@ -12144,6 +12188,37 @@ function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, o
       </div>
 
       <div className="rounded-sm p-4 mb-4" style={card}>
+        <div style={{ fontWeight: 800, fontSize: 15 }}>Equipment rental from Buck</div>
+        <div className="text-xs mb-2" style={{ color: C.faint }}>{money(rates.buckRental)} an hour. Put what you're renting in the note above before you start.</div>
+        {running ? (
+          <div className="text-center">
+            <div style={{ fontFamily: MONO, fontSize: 12, letterSpacing: "0.08em", color: C.faint }}>RENTAL RUNNING</div>
+            <div style={{ fontFamily: MONO, fontSize: 40, fontWeight: 800, lineHeight: 1.1, color: C.gold }}>{fmtDuration(runningHours * 3600)}</div>
+            <div className="text-sm mb-3" style={{ color: C.faint }}>
+              {money(runningHours * (Number(running.rate) || 0))} so far · started {fmtClock(running.startedAt)} by {running.by}{running.note ? ` · ${running.note}` : ""}
+            </div>
+            <button style={{ ...bigBtn(C.redwood), width: "100%", fontSize: 17 }} onClick={stopRental}>STOP RENTAL</button>
+          </div>
+        ) : (
+          <>
+            <button style={{ ...bigBtn(C.gold), width: "100%", fontSize: 16, opacity: whoWorking ? 1 : 0.5 }} disabled={!whoWorking} onClick={startRental}>
+              START RENTAL TIMER
+            </button>
+            <div className="flex items-end gap-2 mt-2">
+              <Field label="Or type the hours">
+                <input type="number" min="0" step="0.25" inputMode="decimal" style={{ ...inputStyle, textAlign: "right", fontFamily: MONO }} value={rentHours}
+                  placeholder="0" onChange={(e) => setRentHours(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") addRentalHours(); }} />
+              </Field>
+              <Btn kind="primary" onClick={addRentalHours} disabled={!whoWorking || !(Number(rentHours) > 0)}>
+                <Plus size={14} /> Add{Number(rentHours) > 0 ? ` ${money(Number(rentHours) * rates.buckRental)}` : ""}
+              </Btn>
+            </div>
+            {!whoWorking && <div className="text-xs mt-1" style={{ color: C.faint }}>Pick your name above first.</div>}
+          </>
+        )}
+      </div>
+
+      <div className="rounded-sm p-4 mb-4" style={card}>
         <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 8 }}>What we owe</div>
         <div className="space-y-2">
           {accounts.map((a) => (
@@ -12179,7 +12254,7 @@ function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, o
         <div className="mt-3 text-xs flex flex-wrap items-center gap-2" style={{ color: C.faint }}>
           {editRates ? (
             <>
-              {[["eroDump", "Ero dump $"], ["buckDump", "Buck dump $"], ["mile", "Ero $/mile"]].map(([k, label]) => (
+              {[["eroDump", "Ero dump $"], ["buckDump", "Buck dump $"], ["mile", "Ero $/mile"], ["buckRental", "Buck rental $/hr"]].map(([k, label]) => (
                 <label key={k} className="flex items-center gap-1">{label}
                   <input type="number" style={{ ...inputStyle, width: 70, padding: "3px 6px", fontFamily: MONO }} value={editRates[k]} onChange={(e) => setEditRates({ ...editRates, [k]: e.target.value })} />
                 </label>
@@ -12190,7 +12265,7 @@ function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, o
             </>
           ) : (
             <>
-              <span style={{ fontFamily: MONO }}>Rates: Ero dump {money(rates.eroDump)} · Buck dump {money(rates.buckDump)} · Ero truck {money(rates.mile)}/mi</span>
+              <span style={{ fontFamily: MONO }}>Rates: Ero dump {money(rates.eroDump)} · Buck dump {money(rates.buckDump)} · Ero truck {money(rates.mile)}/mi · Buck rental {money(rates.buckRental)}/hr</span>
               <button className="underline" onClick={() => setEditRates({ ...rates })}>Change</button>
             </>
           )}
@@ -12225,7 +12300,7 @@ function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, o
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <span style={{ fontFamily: MONO, fontWeight: 700, color: e.kind === "paid" ? C.moss : C.ink }}>
-                    {e.kind === "paid" ? "−" : "+"}{money(e.amount)}
+                    {e.kind === "rental" && e.startedAt && !e.endedAt ? "running" : `${e.kind === "paid" ? "−" : "+"}${money(e.amount)}`}
                   </span>
                   <button onClick={() => remove(e)} title="Delete this entry" className="opacity-40 hover:opacity-100"><Trash2 size={13} /></button>
                 </div>
