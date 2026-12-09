@@ -1983,11 +1983,55 @@ function LinePaintNeed({ line, wo, products, workOrders }) {
   );
 }
 
+// Home screen alerts can be closed one at a time (Ero, Dec 9). Each alert's
+// key includes its numbers, so one that gets worse (shorter, lower) comes
+// back. Closed alerts are remembered on this device only.
+const DISMISS_KEY = "gnws-dismissed-alerts-v1";
+function useDismissed() {
+  const [ids, setIds] = useState(() => {
+    try { return JSON.parse(localStorage.getItem(DISMISS_KEY) || "[]"); } catch { return []; }
+  });
+  const save = (next) => {
+    const trimmed = next.slice(-300);
+    setIds(trimmed);
+    try { localStorage.setItem(DISMISS_KEY, JSON.stringify(trimmed)); } catch { /* private window: just this visit */ }
+  };
+  return {
+    isOff: (k) => ids.includes(k),
+    dismiss: (k) => !ids.includes(k) && save([...ids, k]),
+    restore: (keys) => save(ids.filter((k) => !keys.includes(k))),
+  };
+}
+function CloseX({ onClick, title = "Close this alert" }) {
+  return (
+    <button
+      onClick={(e) => { e.stopPropagation(); onClick(); }} title={title} aria-label={title}
+      className="shrink-0 rounded-sm px-1.5 py-1 hover:bg-black/20"
+      style={{ color: "#fff", lineHeight: 0 }}
+    >
+      <X size={16} />
+    </button>
+  );
+}
+function HiddenNote({ keys, restore }) {
+  if (!keys.length) return null;
+  return (
+    <button onClick={() => restore(keys)} className="text-xs underline mb-4 block" style={{ color: C.faint, fontFamily: MONO }}>
+      {keys.length} closed alert{keys.length === 1 ? "" : "s"} hidden · show again
+    </button>
+  );
+}
+
 // Paint that won't cover the open orders, or that open orders will drag
 // down to its reorder point. Same check the morning Slack alert runs.
-function PaintAlert({ workOrders, products, goTab }) {
-  const { paint, unknown } = lowStock(workOrders, products);
-  if (!paint.length && !unknown.length) return null;
+function PaintAlert({ workOrders, products, goTab, dismissed }) {
+  const all = lowStock(workOrders, products);
+  const keyOf = (r) => `paint:${r.paint.id}:${Math.round(r.left * 10)}`;
+  const unknownKey = `paint-unknown:${all.unknown.map((n) => `${n.wo.id}-${n.line.id}`).sort().join(",")}`;
+  const paint = all.paint.filter((r) => !dismissed.isOff(keyOf(r)));
+  const unknown = all.unknown.length && !dismissed.isOff(unknownKey) ? all.unknown : [];
+  const hidden = [...all.paint.map(keyOf).filter(dismissed.isOff), ...(all.unknown.length && dismissed.isOff(unknownKey) ? [unknownKey] : [])];
+  if (!paint.length && !unknown.length) return <HiddenNote keys={hidden} restore={dismissed.restore} />;
   const shortAny = paint.some((r) => r.short);
   const g = (n) => Math.round(n * 10) / 10;
   return (
@@ -1997,18 +2041,25 @@ function PaintAlert({ workOrders, products, goTab }) {
       </div>
       <div className="mt-2 space-y-1 text-sm">
         {paint.map((r) => (
-          <div key={r.paint.id} style={{ fontFamily: MONO }}>
-            <strong>{r.paint.name.replace(/^Graphene Stone\s*[^\w]*\s*/i, "")}</strong>:{" "}
-            {r.short
-              ? `need ${g(r.need)} gal for open orders, have ${g(r.onHand)} (short ${g(-r.left)})`
-              : `${g(r.left)} gal left after open orders${r.need > 0 ? ` (${g(r.need)} committed)` : ""}, reorder at ${g(r.reorderAt)}`}
+          <div key={r.paint.id} className="flex items-start justify-between gap-2" style={{ fontFamily: MONO }}>
+            <div>
+              <strong>{r.paint.name.replace(/^Graphene Stone\s*[^\w]*\s*/i, "")}</strong>:{" "}
+              {r.short
+                ? `need ${g(r.need)} gal for open orders, have ${g(r.onHand)} (short ${g(-r.left)})`
+                : `${g(r.left)} gal left after open orders${r.need > 0 ? ` (${g(r.need)} committed)` : ""}, reorder at ${g(r.reorderAt)}`}
+            </div>
+            <CloseX onClick={() => dismissed.dismiss(keyOf(r))} />
           </div>
         ))}
         {unknown.length > 0 && (
-          <div style={{ fontFamily: MONO }}>{unknown.length} painted line{unknown.length === 1 ? "" : "s"} with no paint picked: {[...new Set(unknown.map((n) => n.wo.number))].join(", ")}</div>
+          <div className="flex items-start justify-between gap-2" style={{ fontFamily: MONO }}>
+            <div>{unknown.length} painted line{unknown.length === 1 ? "" : "s"} with no paint picked: {[...new Set(unknown.map((n) => n.wo.number))].join(", ")}</div>
+            <CloseX onClick={() => dismissed.dismiss(unknownKey)} />
+          </div>
         )}
       </div>
       <button onClick={() => goTab("inventory")} className="mt-2 underline text-sm" style={{ color: "#fff" }}>Open inventory</button>
+      <HiddenNote keys={hidden} restore={dismissed.restore} />
     </div>
   );
 }
@@ -2060,6 +2111,10 @@ function Dashboard({ workOrders, products, sortLog, onOpenWO, goTab, whoWorking,
     const name = String(s.by || "").trim() || "Unattributed";
     logsByPerson[name] = (logsByPerson[name] || 0) + 1;
   });
+  const dismissed = useDismissed();
+  const shortKey = (x) => `short:${x.wo.id}:${x.product.id}:${Math.round(x.shortSF)}`;
+  const visibleShortages = woShortages.filter((x) => !dismissed.isOff(shortKey(x)));
+  const hiddenShortages = woShortages.map(shortKey).filter(dismissed.isOff);
   const leaderboard = Object.entries(logsByPerson)
     .map(([name, count]) => ({ name, count }))
     .sort((a, b) => b.count - a.count);
@@ -2070,22 +2125,24 @@ function Dashboard({ workOrders, products, sortLog, onOpenWO, goTab, whoWorking,
         updates={customerUpdates} customers={customers || []} products={products}
         sender={sender} onHandled={onCustomerUpdate} onOpenWO={onOpenWO}
       />
-      <PaintAlert workOrders={workOrders} products={products} goTab={goTab} />
-      {woShortages.length > 0 && (
+      <PaintAlert workOrders={workOrders} products={products} goTab={goTab} dismissed={dismissed} />
+      <HiddenNote keys={visibleShortages.length ? [] : hiddenShortages} restore={dismissed.restore} />
+      {visibleShortages.length > 0 && (
         <div className="rounded-sm p-5 mb-5" style={{ background: C.redwood, border: `2px solid ${C.redwoodDark}` }}>
           <div className="flex items-center gap-2">
             <AlertTriangle size={24} color="#fff" style={{ flexShrink: 0 }} />
             <div style={{ fontWeight: 900, fontSize: 19, color: "#fff" }}>
-              {woShortages.length} work order line{woShortages.length === 1 ? "" : "s"} short on material — reorder now
+              {visibleShortages.length} work order line{visibleShortages.length === 1 ? "" : "s"} short on material — reorder now
             </div>
           </div>
           <div className="mt-3 space-y-2">
-            {woShortages.map(({ wo, product, raw, needSF, haveSF, rawCapacitySF, shortSF }, i) => (
-              <button
-                key={`${wo.id}-${product.id}-${i}`} onClick={() => onOpenWO(wo.id)}
-                className="w-full text-left px-3 py-2 rounded-sm hover:opacity-90 transition-opacity"
+            {visibleShortages.map((x, i) => { const { wo, product, raw, needSF, haveSF, rawCapacitySF, shortSF } = x; return (
+              <div
+                key={`${wo.id}-${product.id}-${i}`} role="button" tabIndex={0} onClick={() => onOpenWO(wo.id)}
+                className="w-full text-left px-3 py-2 rounded-sm hover:opacity-90 transition-opacity flex items-start justify-between gap-2 cursor-pointer"
                 style={{ background: "rgba(255,255,255,0.14)", border: "1px solid rgba(255,255,255,0.4)" }}
               >
+                <div>
                 <div style={{ color: "#fff", fontWeight: 800, fontFamily: MONO }}>
                   {wo.number} · {wo.customerName || "No customer"}
                 </div>
@@ -2104,9 +2161,12 @@ function Dashboard({ workOrders, products, sortLog, onOpenWO, goTab, whoWorking,
                     </>
                   )}
                 </div>
-              </button>
-            ))}
+                </div>
+                <CloseX onClick={() => dismissed.dismiss(shortKey(x))} />
+              </div>
+            ); })}
           </div>
+          <HiddenNote keys={hiddenShortages} restore={dismissed.restore} />
         </div>
       )}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5 mb-5">
