@@ -77,6 +77,7 @@ const KEY = {
   schedule: "gnws-shared-schedule-v1",
   tasks: "gnws-shared-tasks-v1",
   runs: "gnws-shared-runs-v1",
+  haul: "gnws-shared-haul-v1", // Trucks & dumps: what we owe Ero and Buck
   // GNWS Office owns these. Ops loads them only so a work order edit can
   // carry its dates and customer up to them (see carryWorkOrderUp).
   quotes: "gnws-shared-quotes-v1",
@@ -11580,7 +11581,7 @@ function ScheduleTab({ schedule, onChange, team, workOrders, me, onOpenWO }) {
   );
 }
 
-function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAddTeamMember, runGrouped }) {
+function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAddTeamMember, runGrouped, haul, onHaulChange }) {
   const [view, setView] = useState("clock");
   const [day, setDay] = useState(today());
   const [editingId, setEditingId] = useState(null);
@@ -11976,7 +11977,7 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
   return (
     <div className="max-w-3xl">
       <div className="flex flex-wrap gap-1 mb-4">
-        {[["clock", "Clock", Timer], ["timesheet", "Timesheets", CalendarDays], ["payroll", "Payroll", ClipboardList]].map(([id, label, Icon]) => (
+        {[["clock", "Clock", Timer], ["timesheet", "Timesheets", CalendarDays], ["payroll", "Payroll", ClipboardList], ["haul", "Trucks & dumps", Truck]].map(([id, label, Icon]) => (
           <button
             key={id} onClick={() => setView(id)}
             className="flex items-center gap-1.5 px-4 py-2 rounded-sm text-xs"
@@ -11990,6 +11991,249 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
       {view === "clock" && <ClockView />}
       {view === "timesheet" && <TimesheetView />}
       {view === "payroll" && <PayrollView />}
+      {view === "haul" && (
+        <TrucksDumpsView entries={haul} onChange={onHaulChange} team={team}
+          whoWorking={whoWorking} setWhoWorking={setWhoWorking} onAddTeamMember={onAddTeamMember} />
+      )}
+    </div>
+  );
+}
+
+/* ---------------- Trucks & dumps ----------------
+   What we owe Ero for his dump trailer ($20 a dump) and truck ($1 a mile),
+   and Buck for dumping wood refuse at his place ($40 a dump). Anyone can log
+   a dump; Paid takes it back off. Personal use of Ero's truck or trailer
+   goes on its own tab ("Leo owes Ero") so it never mixes with what the
+   business owes.
+
+   One list holds everything: charges, payments, and a "rates" row. Each
+   charge keeps the rate it was logged at, so changing a rate later doesn't
+   rewrite old charges. */
+const HAUL_DEFAULT_RATES = { eroDump: 20, buckDump: 40, mile: 1 };
+const haulDay = (d) => (d ? new Date(`${d}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "");
+const PAY_METHODS = ["Cash", "Check", "Venmo", "Zelle", "Other"];
+
+// Which running total a row belongs to.
+const haulAccount = (e) => (e.kind === "paid" ? e.account
+  : e.payee === "Buck" ? "buck"
+  : e.personal ? `personal:${e.by || "?"}` : "ero");
+const haulAccountLabel = (a) => (a === "ero" ? "We owe Ero" : a === "buck" ? "We owe Buck"
+  : `${a.slice(9)} owes Ero (personal)`);
+
+function haulBalances(entries) {
+  const bal = { ero: 0, buck: 0 };
+  entries.forEach((e) => {
+    if (e.kind === "rates") return;
+    const a = haulAccount(e);
+    bal[a] = (bal[a] || 0) + (e.kind === "paid" ? -1 : 1) * (Number(e.amount) || 0);
+  });
+  return bal;
+}
+
+function haulText(e) {
+  if (e.kind === "paid") return `Paid ${e.account === "buck" ? "Buck" : "Ero"}${e.method ? ` by ${/^(Venmo|Zelle)$/.test(e.method) ? e.method : e.method.toLowerCase()}` : ""}`;
+  if (e.kind === "miles") return `${num(e.qty, Number.isInteger(Number(e.qty)) ? 0 : 1)} mi in Ero's truck`;
+  const n = Number(e.qty) || 1;
+  return e.payee === "Buck" ? `${n > 1 ? `${n} dumps` : "Dump"} at Buck's` : `${n > 1 ? `${n} dumps` : "Dump"} with Ero's trailer`;
+}
+
+function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, onAddTeamMember }) {
+  const list = entries || [];
+  const rates = { ...HAUL_DEFAULT_RATES, ...(list.find((e) => e.id === "rates") || {}) };
+  const [personal, setPersonal] = useState(false);
+  const [date, setDate] = useState(localDay(new Date()));
+  const [note, setNote] = useState("");
+  const [miles, setMiles] = useState("");
+  const [flash, setFlash] = useState("");
+  const [paying, setPaying] = useState(null); // account being paid
+  const [pay, setPay] = useState({});
+  const [filter, setFilter] = useState("all");
+  const [editRates, setEditRates] = useState(null);
+
+  const bal = haulBalances(list);
+  const accounts = Object.keys(bal).filter((a) => a === "ero" || a === "buck" || Math.abs(bal[a]) > 0.004 ||
+    list.some((e) => haulAccount(e) === a));
+
+  const log = (patch) => {
+    if (!whoWorking) return;
+    const e = { id: uid(), date, by: whoWorking, note: note.trim(), at: new Date().toISOString(), personal, ...patch };
+    e.amount = Math.round((Number(e.qty) || 0) * (Number(e.rate) || 0) * 100) / 100;
+    onChange([e, ...list]);
+    setNote("");
+    setFlash(`${haulText(e)}${e.personal ? " (personal)" : ""}: ${money(e.amount)} logged`);
+    setTimeout(() => setFlash(""), 2500);
+  };
+  const addMiles = () => {
+    const m = Number(miles);
+    if (!(m > 0)) return;
+    log({ kind: "miles", payee: "Ero", qty: m, rate: rates.mile });
+    setMiles("");
+  };
+
+  const startPay = (a) => {
+    setPaying(a);
+    setPay({ amount: Math.max(0, Math.round(bal[a] * 100) / 100) || "", method: "Cash", date: localDay(new Date()), note: "" });
+  };
+  const savePay = () => {
+    const amt = Number(pay.amount);
+    if (!(amt > 0)) return;
+    onChange([{ id: uid(), kind: "paid", account: paying, amount: amt, method: pay.method, date: pay.date,
+      note: (pay.note || "").trim(), by: whoWorking || "", at: new Date().toISOString() }, ...list]);
+    setPaying(null);
+  };
+  const remove = (e) => {
+    if (!window.confirm(`Delete "${haulText(e)}" (${money(e.amount)}) from ${haulDay(e.date)}?`)) return;
+    onChange(list.filter((x) => x.id !== e.id));
+  };
+  const saveRates = () => {
+    const r = { id: "rates", kind: "rates" };
+    Object.keys(HAUL_DEFAULT_RATES).forEach((k) => { r[k] = Number(editRates[k]) || HAUL_DEFAULT_RATES[k]; });
+    onChange([r, ...list.filter((e) => e.id !== "rates")]);
+    setEditRates(null);
+  };
+
+  const history = list
+    .filter((e) => e.kind !== "rates")
+    .filter((e) => filter === "all" || (filter === "personal" ? haulAccount(e).startsWith("personal:") : haulAccount(e) === filter))
+    .slice()
+    .sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.at || "").localeCompare(a.at || ""));
+
+  const bigBtn = (bg) => ({ background: bg, color: "#fff", fontFamily: MONO, fontWeight: 800, fontSize: 14, padding: "14px 10px", borderRadius: 2, letterSpacing: "0.03em" });
+  const card = { background: C.panel, border: `1px solid ${C.kraftDark}` };
+
+  return (
+    <div>
+      <div className="rounded-sm p-4 mb-4" style={card}>
+        <Field label="Who's logging" required>
+          <WhoSelect team={team} current={whoWorking} onChange={setWhoWorking} onAddMember={onAddTeamMember} big />
+        </Field>
+        {!whoWorking ? (
+          <div className="text-sm text-center py-4" style={{ color: C.faint }}>Pick your name to log a dump or miles.</div>
+        ) : (
+          <>
+            <div className="grid grid-cols-2 gap-2 mt-3">
+              <Field label="Date"><input type="date" style={inputStyle} value={date} onChange={(e) => setDate(e.target.value)} /></Field>
+              <Field label="Note (optional)"><input style={inputStyle} value={note} placeholder="Where, what load…" onChange={(e) => setNote(e.target.value)} /></Field>
+            </div>
+            <label className="flex items-center gap-2 mt-2 text-sm">
+              <input type="checkbox" checked={personal} onChange={(e) => setPersonal(e.target.checked)} />
+              Personal use, not for work <span style={{ color: C.faint }}>({whoWorking} owes Ero)</span>
+            </label>
+            <div className={`grid gap-2 mt-3 ${personal ? "grid-cols-1" : "grid-cols-2"}`}>
+              <button style={bigBtn(C.moss)} onClick={() => log({ kind: "dump", payee: "Ero", qty: 1, rate: rates.eroDump })}>
+                Ero's trailer dump<div style={{ fontWeight: 400, fontSize: 12 }}>+{money(rates.eroDump)}</div>
+              </button>
+              {!personal && (
+                <button style={bigBtn(C.gold)} onClick={() => log({ kind: "dump", payee: "Buck", qty: 1, rate: rates.buckDump, personal: false })}>
+                  Dump at Buck's<div style={{ fontWeight: 400, fontSize: 12 }}>+{money(rates.buckDump)}</div>
+                </button>
+              )}
+            </div>
+            <div className="flex items-end gap-2 mt-2">
+              <Field label={`Miles in Ero's truck (${money(rates.mile)} a mile)`}>
+                <input type="number" min="0" inputMode="decimal" style={{ ...inputStyle, textAlign: "right", fontFamily: MONO }} value={miles}
+                  placeholder="0" onChange={(e) => setMiles(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") addMiles(); }} />
+              </Field>
+              <Btn kind="primary" onClick={addMiles} disabled={!(Number(miles) > 0)}>
+                <Plus size={14} /> Add{Number(miles) > 0 ? ` ${money(Number(miles) * rates.mile)}` : ""}
+              </Btn>
+            </div>
+            {flash && <div className="mt-2 text-sm flex items-center gap-1" style={{ color: C.moss, fontWeight: 700 }}><Check size={14} /> {flash}</div>}
+          </>
+        )}
+      </div>
+
+      <div className="rounded-sm p-4 mb-4" style={card}>
+        <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 8 }}>What we owe</div>
+        <div className="space-y-2">
+          {accounts.map((a) => (
+            <div key={a} className="px-3 py-2 rounded-sm" style={{ background: C.paper, border: `1px solid ${C.kraft}` }}>
+              <div className="flex items-center justify-between gap-2">
+                <span style={{ fontWeight: 700 }}>{haulAccountLabel(a)}</span>
+                <span className="flex items-center gap-2">
+                  <span style={{ fontFamily: MONO, fontWeight: 800, fontSize: 17, color: bal[a] > 0.004 ? C.redwood : C.moss }}>
+                    {bal[a] < -0.004 ? `${money(-bal[a])} ahead` : money(bal[a])}
+                  </span>
+                  {paying !== a && <Btn onClick={() => startPay(a)}><Check size={13} /> Paid</Btn>}
+                </span>
+              </div>
+              {paying === a && (
+                <div className="mt-2 pt-2 grid grid-cols-2 sm:grid-cols-4 gap-2 items-end" style={{ borderTop: `1px solid ${C.kraft}` }}>
+                  <Field label="Amount"><input type="number" style={{ ...inputStyle, fontFamily: MONO, textAlign: "right" }} value={pay.amount} onChange={(e) => setPay({ ...pay, amount: e.target.value })} /></Field>
+                  <Field label="How">
+                    <select style={inputStyle} value={pay.method} onChange={(e) => setPay({ ...pay, method: e.target.value })}>
+                      {PAY_METHODS.map((m) => <option key={m}>{m}</option>)}
+                    </select>
+                  </Field>
+                  <Field label="Date"><input type="date" style={inputStyle} value={pay.date} onChange={(e) => setPay({ ...pay, date: e.target.value })} /></Field>
+                  <Field label="Note"><input style={inputStyle} value={pay.note} placeholder="Check #, etc." onChange={(e) => setPay({ ...pay, note: e.target.value })} /></Field>
+                  <div className="col-span-2 sm:col-span-4 flex gap-2 justify-end">
+                    <Btn onClick={() => setPaying(null)}>Cancel</Btn>
+                    <Btn kind="primary" onClick={savePay} disabled={!(Number(pay.amount) > 0)}>Save payment</Btn>
+                  </div>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+        <div className="mt-3 text-xs flex flex-wrap items-center gap-2" style={{ color: C.faint }}>
+          {editRates ? (
+            <>
+              {[["eroDump", "Ero dump $"], ["buckDump", "Buck dump $"], ["mile", "Ero $/mile"]].map(([k, label]) => (
+                <label key={k} className="flex items-center gap-1">{label}
+                  <input type="number" style={{ ...inputStyle, width: 70, padding: "3px 6px", fontFamily: MONO }} value={editRates[k]} onChange={(e) => setEditRates({ ...editRates, [k]: e.target.value })} />
+                </label>
+              ))}
+              <Btn onClick={() => setEditRates(null)}>Cancel</Btn>
+              <Btn kind="primary" onClick={saveRates}>Save rates</Btn>
+              <span>New rates apply to new entries only.</span>
+            </>
+          ) : (
+            <>
+              <span style={{ fontFamily: MONO }}>Rates: Ero dump {money(rates.eroDump)} · Buck dump {money(rates.buckDump)} · Ero truck {money(rates.mile)}/mi</span>
+              <button className="underline" onClick={() => setEditRates({ ...rates })}>Change</button>
+            </>
+          )}
+        </div>
+      </div>
+
+      <div className="rounded-sm p-4" style={card}>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <div style={{ fontWeight: 800, fontSize: 15 }}>History</div>
+          <div className="flex gap-1">
+            {[["all", "All"], ["ero", "Ero"], ["buck", "Buck"], ["personal", "Personal"]].map(([id, label]) => (
+              <button key={id} onClick={() => setFilter(id)} className="px-2.5 py-1 rounded-sm text-xs"
+                style={{ fontFamily: MONO, background: filter === id ? C.ink : "transparent", color: filter === id ? "#fff" : C.faint, border: `1px solid ${filter === id ? C.ink : C.kraftDark}` }}>
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        {!history.length ? (
+          <div className="text-sm text-center py-4" style={{ color: C.faint }}>Nothing logged yet.</div>
+        ) : (
+          <div className="space-y-1">
+            {history.map((e) => (
+              <div key={e.id} className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-sm text-sm" style={{ background: e.kind === "paid" ? "#eef2e8" : C.paper }}>
+                <div className="min-w-0">
+                  <div>
+                    <span style={{ fontFamily: MONO, color: C.faint, marginRight: 8 }}>{haulDay(e.date)}</span>
+                    <span style={{ fontWeight: e.kind === "paid" ? 700 : 500 }}>{haulText(e)}</span>
+                    {e.kind !== "paid" && e.personal && <span className="ml-1 text-xs px-1 rounded-sm" style={{ background: C.kraft, color: C.faint }}>personal</span>}
+                  </div>
+                  <div className="text-xs truncate" style={{ color: C.faint }}>{[e.by, e.note].filter(Boolean).join(" · ")}</div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span style={{ fontFamily: MONO, fontWeight: 700, color: e.kind === "paid" ? C.moss : C.ink }}>
+                    {e.kind === "paid" ? "−" : "+"}{money(e.amount)}
+                  </span>
+                  <button onClick={() => remove(e)} title="Delete this entry" className="opacity-40 hover:opacity-100"><Trash2 size={13} /></button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -12602,6 +12846,7 @@ export default function App() {
   const [schedule, _setSchedule] = useState([]);
   const [tasks, _setTasks] = useState([]);
   const [runs, _setRuns] = useState([]);
+  const [haul, _setHaul] = useState([]);
   const [invLog, _setInvLog] = useState([]);
   const [goals, setGoals] = useState({ boardsPerHour: 100 });
   // Office's records, loaded only so work order edits can carry up to them.
@@ -12629,7 +12874,7 @@ export default function App() {
   const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 });
 
   useEffect(() => {
-    latestRef.current = { customers, products, workOrders, sortLog, team, suppliers, purchaseOrders, units, shifts, invLog, schedule, tasks, runs };
+    latestRef.current = { customers, products, workOrders, sortLog, team, suppliers, purchaseOrders, units, shifts, invLog, schedule, tasks, runs, haul };
   });
 
   const refreshHistoryCounts = () => setHistoryCounts({ undo: historyRef.current.length, redo: futureRef.current.length });
@@ -12669,6 +12914,7 @@ export default function App() {
     _setSchedule(snap.schedule || []);
     _setTasks(snap.tasks || []);
     _setRuns(snap.runs || []);
+    _setHaul(snap.haul || []);
     skipHistoryRef.current = false;
   };
 
@@ -12761,6 +13007,7 @@ export default function App() {
   const setSchedule = (v) => { pushHistory(); _setSchedule(v); };
   const setTasks = (v) => { pushHistory(); _setTasks(v); };
   const setRuns = (v) => { pushHistory(); _setRuns(v); };
+  const setHaul = (v) => { pushHistory(); _setHaul(v); };
 
   // Work order history (see describeWOChanges). Its own collection, and
   // deliberately not part of undo snapshots: undoing a change is itself
@@ -12917,6 +13164,7 @@ export default function App() {
     { key: KEY.schedule, set: _setSchedule, get: () => schedule, arr: true },
     { key: KEY.tasks, set: _setTasks, get: () => tasks, arr: true },
     { key: KEY.runs, set: _setRuns, get: () => runs, arr: true },
+    { key: KEY.haul, set: _setHaul, get: () => haul, arr: true },
     { key: KEY.quotes, set: setQuotes, get: () => quotes, arr: true },
     { key: KEY.salesOrders, set: setSalesOrders, get: () => salesOrders, arr: true },
     { key: KEY.goals, set: (d) => setGoals(d && !Array.isArray(d) ? d : { boardsPerHour: 100 }), get: () => goals, arr: false },
@@ -13207,6 +13455,7 @@ export default function App() {
   useEffect(() => { if (loaded) saveKey(KEY.schedule, schedule); }, [schedule, loaded]);
   useEffect(() => { if (loaded) saveKey(KEY.tasks, tasks); }, [tasks, loaded]);
   useEffect(() => { if (loaded) saveKey(KEY.runs, runs); }, [runs, loaded]);
+  useEffect(() => { if (loaded) saveKey(KEY.haul, haul); }, [haul, loaded]);
   useEffect(() => { if (loaded) saveKey(KEY.quotes, quotes); }, [quotes, loaded]);
   useEffect(() => { if (loaded) saveKey(KEY.salesOrders, salesOrders); }, [salesOrders, loaded]);
   useEffect(() => { if (loaded) saveKey(KEY.goals, goals); }, [goals, loaded]);
@@ -13998,6 +14247,7 @@ export default function App() {
             shifts={shifts} onChange={setShifts} team={team}
             whoWorking={whoWorking} setWhoWorking={setWhoWorking}
             onAddTeamMember={addTeamMember} runGrouped={runGrouped}
+            haul={haul} onHaulChange={setHaul}
           />
         )}
         {tab === "reports" && (
