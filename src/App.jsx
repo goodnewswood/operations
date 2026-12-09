@@ -9,7 +9,7 @@ import {
   Ruler, Palette, StickyNote, ClipboardList, Truck, RefreshCw,
   Play, Pause, Square, Timer, CalendarDays, Tag, QrCode, Printer,
   FileText, X, Search, Pencil, Star, Settings, Menu, ExternalLink,
-  Archive, RotateCcw, GripVertical, Mail, Camera, ChevronRight, ListChecks
+  Archive, RotateCcw, GripVertical, Mail, Camera, ChevronRight, ListChecks, ShoppingCart
 } from "lucide-react";
 
 /* ============================================================
@@ -1318,7 +1318,47 @@ function stepRate(sortLog, step) {
 // Packaging and shop supplies (clamps, straps, plastic, screws) both sit on
 // a shelf and get counted by the each in their own unit. Only packaging
 // shows up as a box for shipping.
-const isShelfStock = (p) => p?.category === "packing" || p?.category === "supplies";
+// Safety gear (glasses, masks, gloves) is counted like shop supplies but has
+// its own tab, so it's easy to see what the crew is running out of.
+const isShelfStock = (p) => p?.category === "packing" || p?.category === "supplies" || p?.category === "gear";
+const isReorderable = isShelfStock;
+
+/* Reorder button. An Amazon product link turns into an add-to-cart link, so
+   one tap puts the usual amount in our cart (signed in on that phone or
+   computer). Any other store's link just opens its page. */
+function reorderLink(p) {
+  const url = String(p?.reorderUrl || "").trim();
+  if (!url) return "";
+  const asin = url.match(/amazon\.[a-z.]+\/(?:[^?#]*\/)?(?:dp|gp\/product|gp\/aw\/d)\/([A-Z0-9]{10})/i);
+  if (asin) {
+    const qty = Math.max(1, Math.round(Number(p.reorderQty) || 1));
+    return `https://www.amazon.com/gp/aws/cart/add.html?ASIN.1=${asin[1].toUpperCase()}&Quantity.1=${qty}`;
+  }
+  return /^https?:\/\//i.test(url) ? url : `https://${url}`;
+}
+
+function ReorderButton({ product, onOrdered, big }) {
+  const href = reorderLink(product);
+  if (!href) return null;
+  const last = product.lastReorderedAt
+    ? new Date(product.lastReorderedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })
+    : null;
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <a
+        href={href} target="_blank" rel="noopener noreferrer"
+        onClick={(e) => { e.stopPropagation(); onOrdered && onOrdered(Date.now()); }}
+        className={`inline-flex items-center gap-1 rounded-sm ${big ? "px-3 py-2 text-sm" : "px-2 py-1 text-xs"}`}
+        style={{ background: C.moss, color: "#fff", fontWeight: 700, whiteSpace: "nowrap" }}
+        title={/amazon\./i.test(href) ? "Adds it to our Amazon cart" : "Opens the store page"}
+      >
+        <ShoppingCart size={big ? 15 : 12} /> Reorder
+      </a>
+      {/* So two people don't both order the same box of masks. */}
+      {last && <span style={{ fontFamily: MONO, fontSize: 10.5, color: C.faint, whiteSpace: "nowrap" }}>last {last}</span>}
+    </span>
+  );
+}
 const isService = (p) => p?.category === "service";
 const canonicalUnitFor = (p) =>
   p.category === "paint" ? "gal" : (isShelfStock(p) || isService(p)) ? (p.unitLabel || "ea") : (p.kind === "sf" ? "sf" : "board");
@@ -5878,6 +5918,7 @@ function InventoryDetail({ product, products, invLog, onChange, onBack, onDelete
             <option value="paint">Paint</option>
             <option value="packing">Packaging</option>
             <option value="supplies">Shop supplies</option>
+            <option value="gear">Safety gear</option>
             <option value="service">Service (not stocked)</option>
           </select>
         </Field>
@@ -6050,6 +6091,27 @@ function InventoryDetail({ product, products, invLog, onChange, onBack, onDelete
           </Field>
           <div className="text-xs mt-1" style={{ color: C.faint }}>Flag this item when on-hand drops to or below this amount — pick whichever unit makes sense (boards, SF, pallets, gallons…).</div>
         </div>
+
+        {isReorderable({ category }) && (
+          <div className="mt-2 pt-2" style={{ borderTop: `1px solid ${C.kraft}` }}>
+            <div className="grid gap-2 sm:grid-cols-[1fr_110px]">
+              <Field label="Where we buy it (link)">
+                <input style={inputStyle} value={p.reorderUrl || ""} placeholder="Paste the Amazon or store page" onChange={(e) => update({ reorderUrl: e.target.value })} />
+              </Field>
+              <Field label="Usually order">
+                <input type="number" min="1" style={{ ...inputStyle, textAlign: "right", fontFamily: MONO }} value={p.reorderQty ?? ""} placeholder="1" onChange={(e) => update({ reorderQty: e.target.value })} />
+              </Field>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 mt-1.5">
+              <ReorderButton product={p} big onOrdered={(t) => update({ lastReorderedAt: t })} />
+              <span className="text-xs" style={{ color: C.faint }}>
+                {!p.reorderUrl ? "Paste a link and a Reorder button shows on this item and in the list."
+                  : /amazon\./i.test(reorderLink(p)) ? `Reorder puts ${Math.max(1, Math.round(Number(p.reorderQty) || 1))} in our Amazon cart. Check out there.`
+                  : "Reorder opens this page. Amazon links go straight into the cart."}
+              </span>
+            </div>
+          </div>
+        )}
 
         <div className="mt-2 pt-2" style={{ borderTop: `1px solid ${C.kraft}` }}>
           <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6, color: C.gold }}>Process Steps (defaults for this SKU)</div>
@@ -6246,7 +6308,7 @@ function InventoryCountSheet({ products, group, onClose }) {
     const c = (p && p.category) || cat;
     const labels =
       c === "paint" ? ["Total gallons", "Total quarts", "Total units"]
-      : c === "packing" || c === "supplies" ? [`Total ${(p && p.unitLabel) || "units"}`, "Total boxes", "Total units"]
+      : c === "packing" || c === "supplies" || c === "gear" ? [`Total ${(p && p.unitLabel) || "units"}`, "Total boxes", "Total units"]
       : ["Total pallets", "Total units", "Total boards"];
     // A SKU counted in "units" would otherwise get two identical boxes.
     return [...new Set(labels)];
@@ -6271,7 +6333,7 @@ function InventoryCountSheet({ products, group, onClose }) {
       <div className="max-w-4xl mx-auto my-8 print-shell">
         <div className="flex flex-wrap justify-between items-center gap-2 mb-3 no-print">
           <div className="flex flex-wrap items-center gap-2">
-            {[["all", "All"], ["wood", "Wood"], ["milled", "Milled"], ["paint", "Paint"], ["packing", "Packaging"], ["supplies", "Supplies"]].map(([id, label]) => (
+            {[["all", "All"], ["wood", "Wood"], ["milled", "Milled"], ["paint", "Paint"], ["packing", "Packaging"], ["supplies", "Supplies"], ["gear", "Gear"]].map(([id, label]) => (
               <button
                 key={id} onClick={() => setCat(id)}
                 className="px-3 py-1.5 rounded-sm text-xs"
@@ -6425,7 +6487,7 @@ function InventoryCountEntry({ products, group, onCommit, onClose }) {
         </div>
 
         <div className="px-4 pt-3 flex flex-wrap gap-2">
-          {[["all", "All"], ["wood", "Wood"], ["milled", "Milled"], ["paint", "Paint"], ["packing", "Packaging"], ["supplies", "Supplies"]].map(([id, label]) => (
+          {[["all", "All"], ["wood", "Wood"], ["milled", "Milled"], ["paint", "Paint"], ["packing", "Packaging"], ["supplies", "Supplies"], ["gear", "Gear"]].map(([id, label]) => (
             <button
               key={id} onClick={() => setCat(id)}
               className="px-3 py-1.5 rounded-sm text-xs"
@@ -6546,7 +6608,8 @@ function InventoryTab({ products, onChange, invLog, activeId, setActiveId, workO
   const updateOne = (p) => onChange(products.map((x) => (x.id === p.id ? p : x)), { reason: "count" });
   const remove = (id) => { onChange(products.filter((p) => p.id !== id)); setActiveId(null); };
   const add = () => {
-    const p = { id: uid(), sku: "NEW-SKU", name: "New item", kind: "board", category: "wood", unitLabel: "ea", onHand: 0 };
+    // Starts in whichever tab you're on, so a new item from Gear is gear.
+    const p = { id: uid(), sku: "NEW-SKU", name: "New item", kind: "board", category: group === "all" ? "wood" : group, unitLabel: "ea", onHand: 0 };
     onChange([p, ...products]);
     setPinnedId(p.id);
     setActiveId(p.id);
@@ -6554,7 +6617,7 @@ function InventoryTab({ products, onChange, invLog, activeId, setActiveId, workO
   // Same spec, different size or color — identity and stock deliberately
   // not carried over, since copying on-hand would invent stock.
   const duplicate = (src) => {
-    const copy = { ...src, id: uid(), sku: `${src.sku}-COPY`, onHand: 0, favorite: false };
+    const copy = { ...src, id: uid(), sku: `${src.sku}-COPY`, onHand: 0, favorite: false, lastReorderedAt: null };
     delete copy.groupId;
     onChange([copy, ...products]);
     setPinnedId(copy.id);
@@ -6692,6 +6755,12 @@ function InventoryTab({ products, onChange, invLog, activeId, setActiveId, workO
       sortValue: (p) => (needsReorder(p) ? 0 : 1),
     },
     {
+      id: "buy", label: "",
+      render: (p) => (isReorderable(p) ? (
+        <ReorderButton product={p} onOrdered={(t) => updateOne({ ...p, lastReorderedAt: t })} />
+      ) : null),
+    },
+    {
       id: "dup", label: "",
       render: (p) => (
         <button onClick={(e) => { e.stopPropagation(); duplicate(p); }} title="Duplicate this item" className="opacity-40 hover:opacity-100">
@@ -6712,7 +6781,7 @@ function InventoryTab({ products, onChange, invLog, activeId, setActiveId, workO
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-2 mb-3">
-        {[["all", "All"], ["wood", "Wood"], ["milled", "Milled"], ["paint", "Paint"], ["packing", "Packaging"], ["supplies", "Supplies"], ["service", "Services"]].map(([id, label]) => (
+        {[["all", "All"], ["wood", "Wood"], ["milled", "Milled"], ["paint", "Paint"], ["packing", "Packaging"], ["supplies", "Supplies"], ["gear", "Gear"], ["service", "Services"]].map(([id, label]) => (
           <button
             key={id} onClick={() => setGroup(id)}
             className="px-3 py-1.5 rounded-sm text-xs"
@@ -7426,7 +7495,7 @@ function PackingSlipPrintView({ wo, customer, products, onClose }) {
   const seller = blind ? customer : { company: ours.name, address: SHIPPER.address, cityLine: SHIPPER.cityStateZip };
   const sellerCity = seller?.cityLine || [seller?.city, seller?.state, seller?.zip].filter(Boolean).join(", ");
   // Boxes and other packing supplies are how it ships, not what they bought.
-  const items = (wo.lines || []).filter((l) => products.find((p) => p.id === l.productId)?.category !== "packing" && products.find((p) => p.id === l.productId)?.category !== "supplies");
+  const items = (wo.lines || []).filter((l) => !isShelfStock(products.find((p) => p.id === l.productId)));
   return (
     <PrintPortal>
     <div className="fixed inset-0 z-50 overflow-auto print-overlay" style={{ background: "rgba(34,29,25,0.6)" }}>
@@ -8049,7 +8118,7 @@ const skuSizeKey = (sku) => (/^(\d{3})/.exec(String(sku || "")) || [])[1] || nul
    listed. A family comes from the SKU itself: 185N/185P/185RAW share
    "185", S3S-545-NAT and S3S-545-BLK share "S3S-545", and the paint
    colors share "GS". A product can also name its family outright. */
-const FAMILY_GROUPS = [["wood", "Raw and sorted boards"], ["milled", "Milled"], ["paint", "Paint"], ["packing", "Packaging"], ["supplies", "Shop supplies"], ["service", "Services"]];
+const FAMILY_GROUPS = [["wood", "Raw and sorted boards"], ["milled", "Milled"], ["paint", "Paint"], ["packing", "Packaging"], ["supplies", "Shop supplies"], ["gear", "Safety gear"], ["service", "Services"]];
 function familyKeyOf(p) {
   if (p.family) return `f:${p.family}`;
   const sku = String(p.sku || "").trim();
