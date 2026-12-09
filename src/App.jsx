@@ -5666,7 +5666,42 @@ function TwoUnitCell({ product, value, onChange, onUnitsChange }) {
 
   // Deliberately no wrapping: letting these stack doubles every row height
   // and turns a 45-SKU list into a scroll marathon.
-  return <span className="flex items-center gap-1.5" style={{ whiteSpace: "nowrap" }}>{[box(u1, 0), box(u2, 1)]}</span>;
+  return (
+    <span className="flex items-center gap-1.5" style={{ whiteSpace: "nowrap" }}>
+      {[box(u1, 0), box(u2, 1)]}
+      <StepButtons product={product} value={value} onChange={onChange} />
+    </span>
+  );
+}
+
+// One tap adds or takes away a whole unit, the way stock actually moves
+// (Ero, Dec 9): a pallet when the item comes by the unit, else a box, else
+// one of whatever it's counted in.
+function stepUnitFor(product) {
+  const opts = unitOptionsFor(product);
+  if (product?.category === "paint" && opts.includes("bucket")) return "bucket";
+  if (opts.includes("pallet")) return "pallet";
+  if (opts.includes("box")) return "box";
+  return canonicalUnitFor(product);
+}
+function StepButtons({ product, value, onChange }) {
+  const canonical = canonicalUnitFor(product);
+  const unit = stepUnitFor(product);
+  const step = convertQty(product, 1, unit, canonical);
+  if (!Number.isFinite(step) || step <= 0) return null;
+  const what = unit === canonical ? `1 ${unitLabel(unit).replace(/s$/, "")}` : `1 ${unitLabel(unit).replace(/s$/, "")} (${fmtConv(step)} ${unitLabel(canonical)})`;
+  const bump = (dir) => (e) => {
+    e.stopPropagation();
+    const next = Math.max(0, Math.round(((Number(value) || 0) + dir * step) * 1000) / 1000);
+    onChange(next);
+  };
+  const btn = { width: 26, height: 26, fontWeight: 900, fontSize: 15, lineHeight: 1, border: `1px solid ${C.kraftDark}`, background: C.paper, color: C.ink };
+  return (
+    <span className="flex items-center gap-0.5 ml-1">
+      <button className="rounded-sm" style={btn} title={`Take away ${what}`} aria-label={`Take away ${what}`} onClick={bump(-1)}>−</button>
+      <button className="rounded-sm" style={btn} title={`Add ${what}`} aria-label={`Add ${what}`} onClick={bump(1)}>+</button>
+    </span>
+  );
 }
 
 /* Condition buckets.
@@ -6387,6 +6422,36 @@ function InventoryTab({ products, onChange, invLog, activeId, setActiveId, workO
   const [countEntryOpen, setCountEntryOpen] = useState(false);
   const active = products.find((p) => p.id === activeId) || null;
   useBackLayer(!!active, () => setActiveId(null));
+  // What open work orders still need of each item, in the same unit as
+  // on hand, and what's left after them (Ero, Dec 8). Lines already marked
+  // done, and packed or shipped orders, have taken their wood already.
+  // Paint uses the same gallons-per-order math as the paint alert. This
+  // has to sit above the early return for the detail view: React needs the
+  // same hooks every render or the screen goes white.
+  const committed = useMemo(() => {
+    const out = {};
+    const add = (id, qty, num, unit) => {
+      if (!(qty > 0)) return;
+      const e = out[id] || (out[id] = { qty: 0, orders: [], unit });
+      e.qty += qty;
+      if (num && !e.orders.includes(num)) e.orders.push(num);
+    };
+    (workOrders || []).filter((w) => ACTIVE_WO_STATUSES.includes(w.status)).forEach((w) => {
+      (w.lines || []).forEach((l) => {
+        if (l.done || !l.productId) return;
+        const prod = products.find((x) => x.id === l.productId);
+        if (!prod || isService(prod)) return;
+        // An item with no square-feet size (raw fir counted in 2x12s, say)
+        // can't turn an order's square feet into its own count, so it shows
+        // the square feet and no "available" figure rather than a wrong one.
+        const canon = canonicalUnitFor(prod);
+        if (canon !== "sf" && !hasSF(prod)) add(prod.id, Number(l.qtySF) || 0, w.number, "sf");
+        else add(prod.id, convertQty(prod, Number(l.qtySF) || 0, "sf", canon), w.number, countsByPiece(prod) ? "pcs" : canon);
+      });
+    });
+    paintNeeds(workOrders, products).forEach((n) => n.paint && add(n.paint.id, n.gallons, n.wo.number));
+    return out;
+  }, [workOrders, products]);
 
   // A change made here is someone looking at the shelf, so it lands in the
   // history as a count rather than an anonymous edit.
@@ -6426,34 +6491,6 @@ function InventoryTab({ products, onChange, invLog, activeId, setActiveId, workO
     .slice()
     .sort(bySkuFavoritesFirst);
 
-  // What open work orders still need of each item, in the same unit as
-  // on hand, and what's left after them (Ero, Dec 8). Lines already marked
-  // done, and packed or shipped orders, have taken their wood already.
-  // Paint uses the same gallons-per-order math as the paint alert.
-  const committed = useMemo(() => {
-    const out = {};
-    const add = (id, qty, num, unit) => {
-      if (!(qty > 0)) return;
-      const e = out[id] || (out[id] = { qty: 0, orders: [], unit });
-      e.qty += qty;
-      if (num && !e.orders.includes(num)) e.orders.push(num);
-    };
-    (workOrders || []).filter((w) => ACTIVE_WO_STATUSES.includes(w.status)).forEach((w) => {
-      (w.lines || []).forEach((l) => {
-        if (l.done || !l.productId) return;
-        const prod = products.find((x) => x.id === l.productId);
-        if (!prod || isService(prod)) return;
-        // An item with no square-feet size (raw fir counted in 2x12s, say)
-        // can't turn an order's square feet into its own count, so it shows
-        // the square feet and no "available" figure rather than a wrong one.
-        const canon = canonicalUnitFor(prod);
-        if (canon !== "sf" && !hasSF(prod)) add(prod.id, Number(l.qtySF) || 0, w.number, "sf");
-        else add(prod.id, convertQty(prod, Number(l.qtySF) || 0, "sf", canon), w.number, countsByPiece(prod) ? "pcs" : canon);
-      });
-    });
-    paintNeeds(workOrders, products).forEach((n) => n.paint && add(n.paint.id, n.gallons, n.wo.number));
-    return out;
-  }, [workOrders, products]);
 
   const columns = [
     {
@@ -6499,6 +6536,7 @@ function InventoryTab({ products, onChange, invLog, activeId, setActiveId, workO
             onClick={(e) => e.stopPropagation()}
             onChange={(e) => updateOne({ ...p, unitLabel: e.target.value })}
           />
+          <StepButtons product={p} value={p.onHand} onChange={(v) => updateOne({ ...p, onHand: v })} />
         </span>
       ) : (
         <TwoUnitCell
@@ -11996,6 +12034,29 @@ function ReportsTab({ sortLog, shifts, products, units, purchaseOrders, supplier
   );
 }
 
+// Both screens changed the same record: keep each side's changes field by
+// field instead of letting one whole copy win. Before this, a second
+// person tapping Start on a work order threw away the first person's
+// running clock, because their phone's copy of the order didn't have it
+// yet (Ero, Dec 9). Lists of things with ids inside a record (clocks,
+// lines, shipments) are merged the same way, item by item.
+function mergeRow(baseRow, ourRow, theirRow) {
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const idList = (v) => Array.isArray(v) && v.every((x) => x && typeof x === "object" && x.id != null);
+  const out = {};
+  const keys = new Set([...Object.keys(theirRow || {}), ...Object.keys(ourRow || {})]);
+  for (const k of keys) {
+    const b = baseRow?.[k], o = ourRow?.[k], t = theirRow?.[k];
+    let v;
+    if (same(o, b)) v = t;                 // only they touched it (or nobody)
+    else if (same(t, b)) v = o;            // only we touched it
+    else if (idList(o) && idList(t) && (b == null || idList(b))) v = mergeCollections(b || [], o, t);
+    else v = o;                            // both changed the same field: ours, as before
+    if (v !== undefined) out[k] = v;
+  }
+  return out;
+}
+
 function mergeCollections(baseline, ours, theirs) {
   if (!Array.isArray(ours) || !Array.isArray(theirs)) return ours;
   const keyed = (arr) => {
@@ -12020,7 +12081,7 @@ function mergeCollections(baseline, ours, theirs) {
     if (!ourRow) { result.push(r); taken.add(r.id); continue; }
     const baseRow = base.get(r.id);
     const weChanged = !baseRow || !same(baseRow, ourRow);
-    result.push(weChanged ? ourRow : r);
+    result.push(!weChanged ? r : !baseRow ? ourRow : mergeRow(baseRow, ourRow, r));
     taken.add(r.id);
   }
   // Then anything we added that they've never seen. A row we already had
