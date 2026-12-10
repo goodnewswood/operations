@@ -2708,6 +2708,15 @@ function WorkOrderKanban({ ranked = true, queue = [], onReprioritize, workOrders
                         {woLineSummary(w, products, 2)}
                       </div>
                     )}
+                    {tracksUnits(w, products) && (() => {
+                      const pr = unitProgress(w, products);
+                      return (
+                        <div className="mt-1.5 flex items-center gap-1.5" title={`${num(pr.done, pr.done % 1 ? 1 : 0)} of ${pr.total} units built`}>
+                          <UnitTruck cells={pr.cells} height={26} maxWidth={175} />
+                          <span style={{ fontFamily: MONO, fontSize: 10.5, fontWeight: 800, color: pr.done >= pr.total ? C.gold : C.ink }}>{num(pr.done, pr.done % 1 ? 1 : 0)}/{pr.total}</span>
+                        </div>
+                      );
+                    })()}
                     <AssigneeTags names={w.assignees} />
                     <ClockBadge wo={w} goals={goals} />
                     {/* Packed and ready is when someone reaches for a label,
@@ -3840,6 +3849,15 @@ function describeWOChanges(a, b, { customers, products, statusLabel }) {
     for (const x of sa) if (!sb.find((y) => y.id === x.id)) event(`ship:${x.id}`, `Removed tracking ${tag(x)}`);
   }
 
+  // Units built on the unit tracker.
+  {
+    const ua = a.unitLog || [], ub = b.unitLog || [];
+    const sku = (u) => products.find((p) => p.id === (b.lines || []).find((l) => l.id === u.lineId)?.productId)?.sku || "";
+    ub.filter((u) => !ua.find((x) => x.id === u.id)).forEach((u) => event(`unit:${u.id}`, `Built unit ${u.n} ${sku(u)}`.trim()));
+    ua.filter((u) => !ub.find((x) => x.id === u.id)).forEach((u) => event(`unit:${u.id}`, `Removed unit ${u.n} ${sku(u)}`.trim()));
+    if (a.trackUnits !== b.trackUnits && b.trackUnits !== undefined) event("trackUnits", b.trackUnits ? "Turned on unit tracking" : "Turned off unit tracking");
+  }
+
   // The work clock's start, stop and cancel are logged as events by the
   // work panel itself; pause and resume show up here. Older orders may
   // still carry the retired job clock, which is described the old way.
@@ -4915,6 +4933,214 @@ function ShippingPanel({ wo, customer, products, onChange }) {
   );
 }
 
+/* ---------------- Unit tracker ----------------
+   On big orders sold by the unit (J.B. Walls' 18 units of 185, say) the crew
+   taps "+ Unit built" as each unit gets finished, and a little truck fills
+   up cell by cell like a battery. Small parcel orders don't get it: it shows
+   on its own once a line is at least two units, and can be switched on or
+   off per order (wo.trackUnits).
+
+   Each built unit is a row in wo.unitLog with its line, board count (a short
+   unit counts as part of a cell), who and when. It's only a counter: stock
+   still moves through the milling and sorting steps, so it isn't counted
+   twice. */
+function unitBoardsFor(product) {
+  return Number(product?.boardsPerUnit) || standardBoardsPerUnit(product) || 0;
+}
+function unitTargets(wo, products) {
+  return (wo.lines || []).map((line) => {
+    const product = products.find((p) => p.id === line.productId);
+    const bpu = unitBoardsFor(product);
+    if (!product || !(bpu > 0) || !(Number(line.qtySF) > 0)) return null;
+    const exact = convertQty(product, line.qtySF, "sf", "pallet");
+    if (!(exact > 0)) return null;
+    return { line, product, bpu, exact, target: Math.max(1, Math.round(exact)) };
+  }).filter(Boolean);
+}
+function tracksUnits(wo, products) {
+  if (wo.trackUnits === false) return false;
+  const t = unitTargets(wo, products);
+  if (!t.length) return false;
+  return wo.trackUnits === true || t.some((x) => x.exact >= 2);
+}
+// Built so far on one line, in units (a 150-board unit of 300 is half).
+function unitsBuilt(wo, lineId, bpu) {
+  return (wo.unitLog || []).filter((u) => u.lineId === lineId)
+    .reduce((s, u) => s + (bpu > 0 ? Math.min(1, (Number(u.boards) || bpu) / bpu) : 1), 0);
+}
+function unitProgress(wo, products) {
+  const t = unitTargets(wo, products);
+  const cells = [];
+  t.forEach((x) => {
+    const built = (wo.unitLog || []).filter((u) => u.lineId === x.line.id)
+      .map((u) => (x.bpu > 0 ? Math.min(1, (Number(u.boards) || x.bpu) / x.bpu) : 1));
+    for (let i = 0; i < Math.max(x.target, built.length); i++) cells.push(built[i] ?? 0);
+  });
+  const done = cells.reduce((s, f) => s + f, 0);
+  return { cells, done, total: t.reduce((s, x) => s + x.target, 0) };
+}
+
+/* The little truck: the bed is a battery whose cells fill as units get
+   built, with the cab on the right. Partial units fill part of a cell. */
+function UnitTruck({ cells, height = 46, maxWidth = 420 }) {
+  const n = Math.max(1, cells.length);
+  const cab = height * 0.9;
+  const gap = n > 24 ? 1.5 : 3;
+  const cellW = Math.max(4, Math.min(24, (maxWidth - cab - 14) / n - gap));
+  const bedW = n * (cellW + gap) + gap + 4;
+  const bedH = height * 0.62;
+  const W = 6 + bedW + cab;
+  const H = height;
+  const wheelR = height * 0.15;
+  const frameY = height * 0.62 + 1; // top of the frame, just under the bed
+  const axleY = frameY + height * 0.1 + wheelR * 0.25;
+  const full = cells.length > 0 && cells.every((f) => f >= 0.999);
+  return (
+    <svg width={W} height={axleY + wheelR + 1} viewBox={`0 0 ${W} ${axleY + wheelR + 1}`} role="img" aria-label={`${num(cells.reduce((s, f) => s + f, 0), 1)} of ${cells.length} units built`} style={{ display: "block", maxWidth: "100%" }}>
+      {/* battery nub on the back of the bed */}
+      <rect x={0} y={bedH * 0.3} width={6} height={bedH * 0.4} rx={1.5} fill={C.ink} />
+      <rect x={6} y={1} width={bedW} height={bedH} rx={3} fill={C.paper} stroke={C.ink} strokeWidth={2} />
+      {cells.map((f, i) => {
+        const x = 6 + 2 + gap + i * (cellW + gap);
+        const h = bedH - 2 * (gap + 2);
+        return (
+          <g key={i}>
+            <rect x={x} y={1 + gap + 2} width={cellW} height={h} rx={1.5} fill={C.kraft} />
+            {f > 0 && <rect x={x} y={1 + gap + 2 + h * (1 - f)} width={cellW} height={h * f} rx={1.5} fill={full ? C.gold : C.moss} />}
+          </g>
+        );
+      })}
+      {/* cab */}
+      <path d={`M ${6 + bedW + 2} ${bedH + 1} L ${6 + bedW + 2} ${H * 0.18} L ${6 + bedW + cab * 0.55} ${H * 0.18} L ${W - 1} ${H * 0.5} L ${W - 1} ${bedH + 1} Z`} fill={C.redwood} stroke={C.ink} strokeWidth={2} strokeLinejoin="round" />
+      <path d={`M ${6 + bedW + cab * 0.2} ${H * 0.28} L ${6 + bedW + cab * 0.52} ${H * 0.28} L ${6 + bedW + cab * 0.82} ${H * 0.48} L ${6 + bedW + cab * 0.2} ${H * 0.48} Z`} fill="#dfe8ee" />
+      {/* chassis and wheels */}
+      <rect x={6} y={bedH + 1} width={W - 7} height={H * 0.1} fill={C.ink} />
+      {[6 + bedW * 0.14, 6 + bedW * 0.14 + wheelR * 2.3, 6 + bedW * 0.86, 6 + bedW + cab * 0.6].map((cx, i) => (
+        <g key={i}>
+          <circle cx={cx} cy={axleY} r={wheelR} fill={C.ink} />
+          <circle cx={cx} cy={axleY} r={wheelR * 0.4} fill={C.kraftDark} />
+        </g>
+      ))}
+    </svg>
+  );
+}
+
+function UnitTracker({ wo, products, me, onChange }) {
+  const targets = unitTargets(wo, products);
+  const on = tracksUnits(wo, products);
+  const [partialFor, setPartialFor] = useState(null);
+  const [partialBoards, setPartialBoards] = useState("");
+  const [showAll, setShowAll] = useState(false);
+  if (!targets.length) return null;
+
+  const log = wo.unitLog || [];
+  const add = (x, boards) => {
+    // Next number after the highest, so a removed unit's number isn't reused.
+    const n = log.filter((u) => u.lineId === x.line.id).reduce((m, u) => Math.max(m, Number(u.n) || 0), 0) + 1;
+    onChange({ unitLog: [...log, { id: uid(), lineId: x.line.id, n, boards: boards || x.bpu, by: me || "", at: new Date().toISOString() }] });
+  };
+  const patchUnit = (id, patch) => onChange({ unitLog: log.map((u) => (u.id === id ? { ...u, ...patch } : u)) });
+  const removeUnit = (u) => {
+    if (!window.confirm(`Remove unit ${u.n}?`)) return;
+    onChange({ unitLog: log.filter((x) => x.id !== u.id) });
+  };
+
+  if (!on) {
+    return (
+      <div className="mb-4 text-xs flex items-center gap-2" style={{ color: C.faint }}>
+        <button className="underline" onClick={() => onChange({ trackUnits: true })}>Track units on this order</button>
+        <span>(a little truck that fills up as units get built)</span>
+      </div>
+    );
+  }
+
+  const prog = unitProgress(wo, products);
+  const recent = log.slice().sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const shown = showAll ? recent : recent.slice(0, 5);
+  const skuOf = (lineId) => targets.find((x) => x.line.id === lineId)?.product?.sku || "";
+
+  return (
+    <div className="rounded-sm p-4 mb-4" style={{ background: C.panel, border: `1px solid ${C.kraftDark}` }}>
+      <div className="flex items-center justify-between gap-2 mb-2">
+        <div style={{ fontWeight: 800, fontSize: 15 }}>Units</div>
+        <div style={{ fontFamily: MONO, fontSize: 13, fontWeight: 800, color: prog.done >= prog.total ? C.gold : C.moss }}>
+          {num(prog.done, prog.done % 1 ? 1 : 0)} of {prog.total} built{prog.done >= prog.total ? " · full load!" : ""}
+        </div>
+      </div>
+      <div className="mb-3"><UnitTruck cells={prog.cells} height={58} maxWidth={560} /></div>
+
+      <div className="space-y-2">
+        {targets.map((x) => {
+          const built = unitsBuilt(wo, x.line.id, x.bpu);
+          return (
+            <div key={x.line.id} className="px-3 py-2 rounded-sm" style={{ background: C.paper, border: `1px solid ${C.kraft}` }}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span style={{ fontFamily: MONO, fontWeight: 800 }}>{x.product.sku}</span>
+                  <span className="ml-2 text-sm" style={{ color: C.faint }}>{num(built, built % 1 ? 1 : 0)} of {x.target} units</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button className="text-xs underline" style={{ color: C.faint }}
+                    onClick={() => { setPartialFor(partialFor === x.line.id ? null : x.line.id); setPartialBoards(""); }}>
+                    Short unit
+                  </button>
+                  <button onClick={() => add(x)} className="rounded-sm flex items-center gap-1"
+                    style={{ background: C.moss, color: "#fff", fontFamily: MONO, fontWeight: 800, fontSize: 14, padding: "10px 14px" }}>
+                    <Plus size={15} /> Unit built
+                  </button>
+                </div>
+              </div>
+              {partialFor === x.line.id && (
+                <div className="mt-2 flex items-end gap-2">
+                  <Field label={`Boards in it (a full unit is ${x.bpu})`}>
+                    <input type="number" min="1" inputMode="numeric" autoFocus style={{ ...inputStyle, width: 120, textAlign: "right", fontFamily: MONO }}
+                      value={partialBoards} onChange={(e) => setPartialBoards(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === "Enter" && Number(partialBoards) > 0) { add(x, Number(partialBoards)); setPartialFor(null); } }} />
+                  </Field>
+                  <Btn kind="primary" disabled={!(Number(partialBoards) > 0)} onClick={() => { add(x, Number(partialBoards)); setPartialFor(null); }}>Add short unit</Btn>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {recent.length > 0 && (
+        <div className="mt-3">
+          <div style={{ fontFamily: MONO, fontSize: 11, color: C.faint, marginBottom: 4 }}>UNIT LOG</div>
+          <div className="space-y-1">
+            {shown.map((u) => {
+              const x = targets.find((t) => t.line.id === u.lineId);
+              return (
+                <div key={u.id} className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-sm text-sm" style={{ background: C.paper }}>
+                  <span>
+                    <span style={{ fontWeight: 700 }}>Unit {u.n}</span>
+                    <span style={{ fontFamily: MONO, color: C.faint }}> {skuOf(u.lineId)}</span>
+                    <span style={{ color: C.faint }}> · {u.by || "someone"} · {new Date(u.at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span>
+                  </span>
+                  <span className="flex items-center gap-1.5">
+                    <input type="number" min="1" title="Boards in this unit"
+                      style={{ ...inputStyle, width: 72, padding: "3px 6px", textAlign: "right", fontFamily: MONO, fontSize: 12, color: x && Number(u.boards) < x.bpu ? C.gold : C.ink }}
+                      value={u.boards ?? ""} onChange={(e) => patchUnit(u.id, { boards: e.target.value })} />
+                    <span style={{ fontSize: 11, color: C.faint }}>bds</span>
+                    <button onClick={() => removeUnit(u)} title="Remove this unit" className="opacity-40 hover:opacity-100"><Trash2 size={13} /></button>
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+          {recent.length > 5 && (
+            <button className="mt-1 text-xs underline" style={{ color: C.faint }} onClick={() => setShowAll(!showAll)}>
+              {showAll ? "Show fewer" : `Show all ${recent.length}`}
+            </button>
+          )}
+        </div>
+      )}
+      <button className="mt-3 text-xs underline" style={{ color: C.faint }} onClick={() => onChange({ trackUnits: false })}>Stop tracking units on this order</button>
+    </div>
+  );
+}
+
 function WorkOrderDetail({ me, onCreateProduct, wo, customers, products, goals, sortLog, history, onLog, updates, sender, onCustomerUpdate, onScheduleMe, onChange, onDelete, onBack, team, whoWorking, setWhoWorking, onAddTeamMember, onUpdateCustomerSpec, onStopAndLog, onUpdateSort, runs = [], workOrders = [] }) {
   const customer = customers.find((c) => c.id === wo.customerId);
   const update = (patch) => onChange({ ...wo, ...patch });
@@ -5304,6 +5530,8 @@ function WorkOrderDetail({ me, onCreateProduct, wo, customers, products, goals, 
           <Btn onClick={addLine}><Plus size={14} /> Add line</Btn>
         </div>
       </div>
+
+      <UnitTracker wo={wo} products={products} me={me || whoWorking} onChange={update} />
 
       <WorkPanel target={wo} kind="wo" session={session} goals={goals} sortLog={sortLog} runs={runs} workOrders={workOrders} onStartClick={() => setStartWorkOpen(true)} canStart={ACTIVE_WO_STATUSES.includes(wo.status)} />
 
