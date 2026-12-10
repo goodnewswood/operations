@@ -3849,15 +3849,6 @@ function describeWOChanges(a, b, { customers, products, statusLabel }) {
     for (const x of sa) if (!sb.find((y) => y.id === x.id)) event(`ship:${x.id}`, `Removed tracking ${tag(x)}`);
   }
 
-  // Units built on the unit tracker.
-  {
-    const ua = a.unitLog || [], ub = b.unitLog || [];
-    const sku = (u) => products.find((p) => p.id === (b.lines || []).find((l) => l.id === u.lineId)?.productId)?.sku || "";
-    ub.filter((u) => !ua.find((x) => x.id === u.id)).forEach((u) => event(`unit:${u.id}`, `Built unit ${u.n} ${sku(u)}`.trim()));
-    ua.filter((u) => !ub.find((x) => x.id === u.id)).forEach((u) => event(`unit:${u.id}`, `Removed unit ${u.n} ${sku(u)}`.trim()));
-    if (a.trackUnits !== b.trackUnits && b.trackUnits !== undefined) event("trackUnits", b.trackUnits ? "Turned on unit tracking" : "Turned off unit tracking");
-  }
-
   // The work clock's start, stop and cancel are logged as events by the
   // work panel itself; pause and resume show up here. Older orders may
   // still carry the retired job clock, which is described the old way.
@@ -4090,6 +4081,8 @@ function WorkOrderHistory({ wo, history, sortLog, team, onAddTeamMember, onUpdat
   const [showAll, setShowAll] = useState(false);
   const [everything, setEverything] = useState(false);
   const [editing, setEditing] = useState(null);
+  // Closed by default: most of the time it's noise. Tap to open.
+  const [open, setOpen] = useState(false);
   const mine = (history || []).filter((h) => h.woId === wo.id).slice().sort((x, y) => String(x.at).localeCompare(String(y.at)));
   const changes = everything ? mine : foldStatusFlips(mine.filter((h) => !historyIsQuiet(h)));
   const hidden = mine.length - changes.length;
@@ -4110,13 +4103,19 @@ function WorkOrderHistory({ wo, history, sortLog, team, onAddTeamMember, onUpdat
   const shown = showAll ? rows : rows.slice(0, 40);
   return (
     <div className="rounded-sm overflow-hidden mb-8" style={{ background: C.panel, border: `1px solid ${C.kraftDark}` }}>
-      <div className="px-4 py-3 flex items-center justify-between gap-2 flex-wrap" style={{ borderBottom: `1px solid ${C.kraftDark}` }}>
-        <span className="flex items-center gap-1.5" style={{ fontWeight: 800 }}><Clock size={15} /> History</span>
-        <button onClick={() => setEverything(!everything)} className="text-xs underline" style={{ fontFamily: MONO, color: C.faint }}>
-          {everything ? "Show the short version" : `Show every change${hidden > 0 ? ` (${hidden} more)` : ""}`}
+      <div className="px-4 py-3 flex items-center justify-between gap-2 flex-wrap" style={{ borderBottom: open ? `1px solid ${C.kraftDark}` : "none" }}>
+        <button onClick={() => setOpen(!open)} className="flex items-center gap-1.5" style={{ fontWeight: 800 }} aria-expanded={open}>
+          {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+          <Clock size={15} /> History
+          <span style={{ fontFamily: MONO, fontSize: 11, fontWeight: 400, color: C.faint }}>({rows.length})</span>
         </button>
+        {open && (
+          <button onClick={() => setEverything(!everything)} className="text-xs underline" style={{ fontFamily: MONO, color: C.faint }}>
+            {everything ? "Show the short version" : `Show every change${hidden > 0 ? ` (${hidden} more)` : ""}`}
+          </button>
+        )}
       </div>
-      {rows.length === 0 ? (
+      {!open ? null : rows.length === 0 ? (
         <div className="px-4 py-6 text-center text-sm" style={{ color: C.faint }}>Nothing recorded yet. Everything done to this order from now on shows up here.</div>
       ) : shown.map((r) => (
         <div key={r.key} style={{ borderBottom: `1px solid ${C.kraft}` }}>
@@ -4144,10 +4143,10 @@ function WorkOrderHistory({ wo, history, sortLog, team, onAddTeamMember, onUpdat
           )}
         </div>
       ))}
-      {!showAll && rows.length > shown.length && (
+      {open && !showAll && rows.length > shown.length && (
         <div className="p-3"><Btn onClick={() => setShowAll(true)}>Show all {rows.length}</Btn></div>
       )}
-      <div className="px-4 py-2 text-xs" style={{ color: C.faint }}>Changes are recorded from Sep 15, 2026 on. Work logs go back further.</div>
+      {open && <div className="px-4 py-2 text-xs" style={{ color: C.faint }}>Changes are recorded from Sep 15, 2026 on. Work logs go back further.</div>}
     </div>
   );
 }
@@ -4940,8 +4939,10 @@ function ShippingPanel({ wo, customer, products, onChange }) {
    on its own once a line is at least two units, and can be switched on or
    off per order (wo.trackUnits).
 
-   Each built unit is a row in wo.unitLog with its line, board count (a short
-   unit counts as part of a cell), who and when. It's only a counter: stock
+   Each built unit is a row in wo.unitLog with its line and board count (a
+   short unit counts as part of a cell). There's no list of who added what,
+   and it stays out of the order history (Leo: just noise); the − button
+   takes off the last one after a mistaken tap. It's only a counter: stock
    still moves through the milling and sorting steps, so it isn't counted
    twice. */
 function unitBoardsFor(product) {
@@ -5064,7 +5065,8 @@ function UnitTracker({ wo, products, me, onChange }) {
   const on = tracksUnits(wo, products);
   const [partialFor, setPartialFor] = useState(null);
   const [partialBoards, setPartialBoards] = useState("");
-  const [showAll, setShowAll] = useState(false);
+  // The add buttons fold away under the truck; the truck is always showing.
+  const [open, setOpen] = useState(false);
   if (!targets.length) return null;
 
   const log = wo.unitLog || [];
@@ -5073,35 +5075,35 @@ function UnitTracker({ wo, products, me, onChange }) {
     const n = log.filter((u) => u.lineId === x.line.id).reduce((m, u) => Math.max(m, Number(u.n) || 0), 0) + 1;
     onChange({ unitLog: [...log, { id: uid(), lineId: x.line.id, n, boards: boards || x.bpu, by: me || "", at: new Date().toISOString() }] });
   };
-  const patchUnit = (id, patch) => onChange({ unitLog: log.map((u) => (u.id === id ? { ...u, ...patch } : u)) });
-  const removeUnit = (u) => {
-    if (!window.confirm(`Remove unit ${u.n}?`)) return;
-    onChange({ unitLog: log.filter((x) => x.id !== u.id) });
+  // Undo a mistaken tap: takes off the newest unit on that line.
+  const removeLast = (x) => {
+    const mine = log.filter((u) => u.lineId === x.line.id);
+    if (!mine.length) return;
+    const last = mine.reduce((a, b) => (String(b.at) > String(a.at) ? b : a));
+    onChange({ unitLog: log.filter((u) => u.id !== last.id) });
   };
 
-  if (!on) {
-    return (
-      <div className="mb-4 text-xs flex items-center gap-2" style={{ color: C.faint }}>
-        <button className="underline" onClick={() => onChange({ trackUnits: true })}>Track units on this order</button>
-        <span>(a little truck that fills up as units get built)</span>
-      </div>
-    );
-  }
+  // Orders that don't track units show nothing up top. "Track units" sits
+  // with the buttons at the bottom of the order instead.
+  if (!on) return null;
 
   const prog = unitProgress(wo, products);
-  const recent = log.slice().sort((a, b) => String(b.at).localeCompare(String(a.at)));
-  const shown = showAll ? recent : recent.slice(0, 5);
-  const skuOf = (lineId) => targets.find((x) => x.line.id === lineId)?.product?.sku || "";
 
   return (
     <div className="rounded-sm p-4 mb-4" style={{ background: C.panel, border: `1px solid ${C.kraftDark}` }}>
-      <div className="flex items-center justify-between gap-2 mb-2">
-        <div style={{ fontWeight: 800, fontSize: 15 }}>Units</div>
-        <div style={{ fontFamily: MONO, fontSize: 13, fontWeight: 800, color: prog.done >= prog.total ? C.gold : C.moss }}>
-          {num(prog.done, prog.done % 1 ? 1 : 0)} of {prog.total} built{prog.done >= prog.total ? " · full load!" : ""}
+      <button className="w-full text-left" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <div className="flex items-center justify-between gap-2 mb-2">
+          <div className="flex items-center gap-1.5" style={{ fontWeight: 800, fontSize: 15 }}>
+            {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />} Units
+          </div>
+          <div style={{ fontFamily: MONO, fontSize: 13, fontWeight: 800, color: prog.done >= prog.total ? C.gold : C.moss }}>
+            {num(prog.done, prog.done % 1 ? 1 : 0)} of {prog.total} built{prog.done >= prog.total ? " · full load!" : ""}
+          </div>
         </div>
-      </div>
-      <div className="mb-3"><UnitTruck cells={prog.cells} height={70} maxWidth={600} /></div>
+        <UnitTruck cells={prog.cells} height={70} maxWidth={600} />
+        {!open && <div className="mt-1 text-xs" style={{ color: C.faint }}>Tap to add units</div>}
+      </button>
+      {open && <div className="mt-3">
 
       <div className="space-y-2">
         {targets.map((x) => {
@@ -5114,6 +5116,12 @@ function UnitTracker({ wo, products, me, onChange }) {
                   <span className="ml-2 text-sm" style={{ color: C.faint }}>{num(built, built % 1 ? 1 : 0)} of {x.target} units</span>
                 </div>
                 <div className="flex items-center gap-2">
+                  {built > 0 && (
+                    <button onClick={() => removeLast(x)} title="Take off the last unit (a mistaken tap)"
+                      className="rounded-sm flex items-center justify-center" style={{ border: `1px solid ${C.kraftDark}`, width: 38, height: 38, fontFamily: MONO, fontWeight: 800, fontSize: 18 }}>
+                      −
+                    </button>
+                  )}
                   <button className="text-xs underline" style={{ color: C.faint }}
                     onClick={() => { setPartialFor(partialFor === x.line.id ? null : x.line.id); setPartialBoards(""); }}>
                     Short unit
@@ -5139,38 +5147,8 @@ function UnitTracker({ wo, products, me, onChange }) {
         })}
       </div>
 
-      {recent.length > 0 && (
-        <div className="mt-3">
-          <div style={{ fontFamily: MONO, fontSize: 11, color: C.faint, marginBottom: 4 }}>UNIT LOG</div>
-          <div className="space-y-1">
-            {shown.map((u) => {
-              const x = targets.find((t) => t.line.id === u.lineId);
-              return (
-                <div key={u.id} className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-sm text-sm" style={{ background: C.paper }}>
-                  <span>
-                    <span style={{ fontWeight: 700 }}>Unit {u.n}</span>
-                    <span style={{ fontFamily: MONO, color: C.faint }}> {skuOf(u.lineId)}</span>
-                    <span style={{ color: C.faint }}> · {u.by || "someone"} · {new Date(u.at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span>
-                  </span>
-                  <span className="flex items-center gap-1.5">
-                    <input type="number" min="1" title="Boards in this unit"
-                      style={{ ...inputStyle, width: 72, padding: "3px 6px", textAlign: "right", fontFamily: MONO, fontSize: 12, color: x && Number(u.boards) < x.bpu ? C.gold : C.ink }}
-                      value={u.boards ?? ""} onChange={(e) => patchUnit(u.id, { boards: e.target.value })} />
-                    <span style={{ fontSize: 11, color: C.faint }}>bds</span>
-                    <button onClick={() => removeUnit(u)} title="Remove this unit" className="opacity-40 hover:opacity-100"><Trash2 size={13} /></button>
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-          {recent.length > 5 && (
-            <button className="mt-1 text-xs underline" style={{ color: C.faint }} onClick={() => setShowAll(!showAll)}>
-              {showAll ? "Show fewer" : `Show all ${recent.length}`}
-            </button>
-          )}
-        </div>
-      )}
       <button className="mt-3 text-xs underline" style={{ color: C.faint }} onClick={() => onChange({ trackUnits: false })}>Stop tracking units on this order</button>
+      </div>}
     </div>
   );
 }
@@ -5365,6 +5343,9 @@ function WorkOrderDetail({ me, onCreateProduct, wo, customers, products, goals, 
           )}
         </div>
       </div>
+
+      {/* Right under the header, so progress is the first thing you see. */}
+      <UnitTracker wo={wo} products={products} me={me || whoWorking} onChange={update} />
 
       <div className="rounded-sm p-4 mb-4" style={{ background: C.panel, border: `1px solid ${C.kraftDark}` }}>
         <div className="flex flex-wrap gap-3">
@@ -5565,8 +5546,6 @@ function WorkOrderDetail({ me, onCreateProduct, wo, customers, products, goals, 
         </div>
       </div>
 
-      <UnitTracker wo={wo} products={products} me={me || whoWorking} onChange={update} />
-
       <WorkPanel target={wo} kind="wo" session={session} goals={goals} sortLog={sortLog} runs={runs} workOrders={workOrders} onStartClick={() => setStartWorkOpen(true)} canStart={ACTIVE_WO_STATUSES.includes(wo.status)} />
 
       <ShippingPanel wo={wo} customer={customer} products={products} onChange={onChange} />
@@ -5577,6 +5556,9 @@ function WorkOrderDetail({ me, onCreateProduct, wo, customers, products, goals, 
         <Btn kind="primary" onClick={() => setPalletModalOpen(true)}><Tag size={14} /> Print Pallet Labels</Btn>
         {isDropShip(wo) && <Btn kind="primary" onClick={() => setSlipOpen(true)}><FileText size={14} /> Print Packing Slip</Btn>}
         {onScheduleMe && <Btn onClick={() => onScheduleMe(wo.id)}><CalendarDays size={14} /> Put me on this job</Btn>}
+        {!tracksUnits(wo, products) && unitTargets(wo, products).length > 0 && (
+          <Btn onClick={() => update({ trackUnits: true })}><Truck size={14} /> Track units</Btn>
+        )}
         <Btn onClick={onDelete}><Trash2 size={14} /> Delete work order</Btn>
       </div>
       <WorkOrderHistory wo={wo} history={history} sortLog={sortLog} team={team} onAddTeamMember={onAddTeamMember} onUpdateSort={onUpdateSort} onLog={onLog} />
