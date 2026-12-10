@@ -2712,7 +2712,7 @@ function WorkOrderKanban({ ranked = true, queue = [], onReprioritize, workOrders
                       const pr = unitProgress(w, products);
                       return (
                         <div className="mt-1.5 flex items-center gap-1.5" title={`${num(pr.done, pr.done % 1 ? 1 : 0)} of ${pr.total} units built`}>
-                          <UnitTruck cells={pr.cells} height={26} maxWidth={175} />
+                          <UnitTruck cells={pr.cells} height={30} maxWidth={180} />
                           <span style={{ fontFamily: MONO, fontSize: 10.5, fontWeight: 800, color: pr.done >= pr.total ? C.gold : C.ink }}>{num(pr.done, pr.done % 1 ? 1 : 0)}/{pr.total}</span>
                         </div>
                       );
@@ -4980,47 +4980,81 @@ function unitProgress(wo, products) {
   return { cells, done, total: t.reduce((s, x) => s + x.target, 0) };
 }
 
-/* The little truck: the bed is a battery whose cells fill as units get
-   built, with the cab on the right. Partial units fill part of a cell. */
+/* The little truck: an old-style yellow pickup (round cab, fat fenders, whitewalls,
+   the GNWS logo on the door) whose bed is a battery. Its cells fill as units
+   get built; a short unit fills part of a cell. */
 function UnitTruck({ cells, height = 46, maxWidth = 420 }) {
-  const n = Math.max(1, cells.length);
-  const cab = height * 0.9;
-  const gap = n > 24 ? 1.5 : 3;
-  const cellW = Math.max(4, Math.min(24, (maxWidth - cab - 14) / n - gap));
-  const bedW = n * (cellW + gap) + gap + 4;
-  const bedH = height * 0.62;
-  const W = 6 + bedW + cab;
   const H = height;
-  const wheelR = height * 0.15;
-  const frameY = height * 0.62 + 1; // top of the frame, just under the bed
-  const axleY = frameY + height * 0.1 + wheelR * 0.25;
+  const n = Math.max(1, cells.length);
+  const front = H * 1.75; // cab and hood
+  const gap = n > 24 ? 1.5 : Math.max(1.5, H * 0.05);
+  const cellW = Math.max(3, Math.min(H * 0.42, (maxWidth - front - 12) / n - gap));
+  const bedW = n * (cellW + gap) + gap + 4;
+  const bx = 5; // bed starts after the battery nub
+  const bedTop = H * 0.16, bedH = H * 0.52;
+  const yb = H * 0.78; // bottom of the body
+  const x0 = bx + bedW + 1; // back of the cab
+  const cw = H * 0.72, hl = H * 0.82;
+  const nose = x0 + cw + hl + H * 0.16;
+  const W = nose + H * 0.06;
+  const r = H * 0.17; // tire
+  const wy = yb + H * 0.04;
+  const body = "#E9B92F", ink = C.ink, chrome = "#d9d6cf"; // Leo's yellow
   const full = cells.length > 0 && cells.every((f) => f >= 0.999);
+  const frontWheel = x0 + cw + hl * 0.62;
+  const rearWheels = bedW > H * 4.2 ? [bx + bedW * 0.28, bx + bedW * 0.74] : [bx + bedW * 0.62];
+  const fender = (cx) => `M ${cx - r * 1.75} ${yb} Q ${cx - r * 1.6} ${yb - r * 1.75} ${cx} ${yb - r * 1.8} Q ${cx + r * 1.6} ${yb - r * 1.75} ${cx + r * 1.75} ${yb} Z`;
+  const wheel = (cx, k) => (
+    <g key={k}>
+      <circle cx={cx} cy={wy} r={r} fill={ink} />
+      <circle cx={cx} cy={wy} r={r * 0.66} fill="#fff" />
+      <circle cx={cx} cy={wy} r={r * 0.45} fill={chrome} stroke={ink} strokeWidth={Math.max(0.6, H * 0.012)} />
+    </g>
+  );
+  const sw = Math.max(1, H * 0.03);
   return (
-    <svg width={W} height={axleY + wheelR + 1} viewBox={`0 0 ${W} ${axleY + wheelR + 1}`} role="img" aria-label={`${num(cells.reduce((s, f) => s + f, 0), 1)} of ${cells.length} units built`} style={{ display: "block", maxWidth: "100%" }}>
-      {/* battery nub on the back of the bed */}
-      <rect x={0} y={bedH * 0.3} width={6} height={bedH * 0.4} rx={1.5} fill={C.ink} />
-      <rect x={6} y={1} width={bedW} height={bedH} rx={3} fill={C.paper} stroke={C.ink} strokeWidth={2} />
+    <svg width={W} height={wy + r + 1} viewBox={`0 0 ${W} ${wy + r + 1}`} role="img"
+      aria-label={`${num(cells.reduce((s, f) => s + f, 0), 1)} of ${cells.length} units built`} style={{ display: "block", maxWidth: "100%" }}>
+      {/* running board and frame */}
+      <rect x={bx + H * 0.1} y={yb - H * 0.02} width={nose - bx - H * 0.2} height={H * 0.06} rx={H * 0.02} fill={ink} />
+      {/* rear fenders, tucked under the bed so they never cover a cell */}
+      {rearWheels.map((cx, i) => <path key={i} d={fender(cx)} fill={body} stroke={ink} strokeWidth={sw} />)}
+      {/* bed: the battery */}
+      <rect x={0} y={bedTop + bedH * 0.32} width={bx} height={bedH * 0.36} rx={1.5} fill={ink} />
+      <rect x={bx} y={bedTop} width={bedW} height={bedH} rx={H * 0.05} fill={C.paper} stroke={ink} strokeWidth={sw} />
       {cells.map((f, i) => {
-        const x = 6 + 2 + gap + i * (cellW + gap);
-        const h = bedH - 2 * (gap + 2);
+        const x = bx + 2 + gap + i * (cellW + gap);
+        const ch = bedH - 2 * (gap + 2);
+        const y = bedTop + gap + 2;
         return (
           <g key={i}>
-            <rect x={x} y={1 + gap + 2} width={cellW} height={h} rx={1.5} fill={C.kraft} />
-            {f > 0 && <rect x={x} y={1 + gap + 2 + h * (1 - f)} width={cellW} height={h * f} rx={1.5} fill={full ? C.gold : C.moss} />}
+            <rect x={x} y={y} width={cellW} height={ch} rx={1.2} fill={C.kraft} />
+            {f > 0 && <rect x={x} y={y + ch * (1 - f)} width={cellW} height={ch * f} rx={1.2} fill={full ? C.gold : C.moss} />}
           </g>
         );
       })}
-      {/* cab */}
-      <path d={`M ${6 + bedW + 2} ${bedH + 1} L ${6 + bedW + 2} ${H * 0.18} L ${6 + bedW + cab * 0.55} ${H * 0.18} L ${W - 1} ${H * 0.5} L ${W - 1} ${bedH + 1} Z`} fill={C.redwood} stroke={C.ink} strokeWidth={2} strokeLinejoin="round" />
-      <path d={`M ${6 + bedW + cab * 0.2} ${H * 0.28} L ${6 + bedW + cab * 0.52} ${H * 0.28} L ${6 + bedW + cab * 0.82} ${H * 0.48} L ${6 + bedW + cab * 0.2} ${H * 0.48} Z`} fill="#dfe8ee" />
-      {/* chassis and wheels */}
-      <rect x={6} y={bedH + 1} width={W - 7} height={H * 0.1} fill={C.ink} />
-      {[6 + bedW * 0.14, 6 + bedW * 0.14 + wheelR * 2.3, 6 + bedW * 0.86, 6 + bedW + cab * 0.6].map((cx, i) => (
-        <g key={i}>
-          <circle cx={cx} cy={axleY} r={wheelR} fill={C.ink} />
-          <circle cx={cx} cy={axleY} r={wheelR * 0.4} fill={C.kraftDark} />
-        </g>
+      {/* cab and hood */}
+      <path
+        d={`M ${x0} ${yb} L ${x0} ${H * 0.2} Q ${x0} ${H * 0.03} ${x0 + H * 0.2} ${H * 0.03} L ${x0 + cw - H * 0.18} ${H * 0.03}
+            Q ${x0 + cw - H * 0.04} ${H * 0.03} ${x0 + cw + H * 0.02} ${H * 0.36} L ${x0 + cw + hl} ${H * 0.4}
+            Q ${nose} ${H * 0.42} ${nose} ${H * 0.58} L ${nose} ${yb} Z`}
+        fill={body} stroke={ink} strokeWidth={sw} strokeLinejoin="round" />
+      {/* window */}
+      <path d={`M ${x0 + H * 0.1} ${H * 0.34} L ${x0 + H * 0.1} ${H * 0.17} Q ${x0 + H * 0.1} ${H * 0.1} ${x0 + H * 0.2} ${H * 0.1} L ${x0 + cw - H * 0.2} ${H * 0.1} Q ${x0 + cw - H * 0.1} ${H * 0.1} ${x0 + cw - H * 0.05} ${H * 0.34} Z`}
+        fill="#dfe8ee" stroke={ink} strokeWidth={sw * 0.6} />
+      {/* door with the GNWS logo */}
+      <circle cx={x0 + cw * 0.46} cy={H * 0.56} r={H * 0.15} fill="#fff" stroke={ink} strokeWidth={sw * 0.5} />
+      <image href="/logos/gnws.png" x={x0 + cw * 0.46 - H * 0.14} y={H * 0.56 - H * 0.14} width={H * 0.28} height={H * 0.28} />
+      {/* front fender, grille, headlight, bumper */}
+      <path d={fender(frontWheel)} fill={body} stroke={ink} strokeWidth={sw} />
+      {[0, 1, 2].map((i) => (
+        <rect key={i} x={nose - H * 0.1 + i * H * 0.03} y={H * 0.5} width={H * 0.018} height={H * 0.24} fill={chrome} />
       ))}
+      <circle cx={frontWheel + r * 1.1} cy={yb - r * 1.45} r={H * 0.07} fill="#fff6c8" stroke={ink} strokeWidth={sw * 0.7} />
+      <rect x={nose - H * 0.04} y={yb - H * 0.06} width={H * 0.12} height={H * 0.08} rx={H * 0.03} fill={chrome} stroke={ink} strokeWidth={sw * 0.5} />
+      <rect x={bx - 2} y={yb - H * 0.06} width={H * 0.1} height={H * 0.07} rx={H * 0.03} fill={chrome} stroke={ink} strokeWidth={sw * 0.5} />
+      {rearWheels.map((cx, i) => wheel(cx, `r${i}`))}
+      {wheel(frontWheel, "f")}
     </svg>
   );
 }
@@ -5067,7 +5101,7 @@ function UnitTracker({ wo, products, me, onChange }) {
           {num(prog.done, prog.done % 1 ? 1 : 0)} of {prog.total} built{prog.done >= prog.total ? " · full load!" : ""}
         </div>
       </div>
-      <div className="mb-3"><UnitTruck cells={prog.cells} height={58} maxWidth={560} /></div>
+      <div className="mb-3"><UnitTruck cells={prog.cells} height={70} maxWidth={600} /></div>
 
       <div className="space-y-2">
         {targets.map((x) => {
