@@ -4124,8 +4124,8 @@ function WorkOrderHistory({ wo, history, sortLog, team, onAddTeamMember, onUpdat
             <span style={{ fontWeight: 700, minWidth: 70 }}>{r.by || <span style={{ color: C.faint, fontWeight: 400 }}>no name set</span>}</span>
             <span className="basis-full sm:basis-0 sm:flex-1 min-w-0" style={{ color: r.work ? C.moss : C.ink, overflowWrap: "anywhere" }}>{r.text}</span>
             {r.work && onUpdateSort && editing !== r.key && (
-              <button onClick={() => setEditing(r.key)} title="Edit time" className="opacity-60 hover:opacity-100 flex items-center gap-1 text-xs" style={{ fontFamily: MONO }}>
-                <Pencil size={12} /> time
+              <button onClick={() => setEditing(r.key)} title="Fix the time or who" className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-sm" style={{ fontFamily: MONO, border: `1px solid ${C.kraftDark}` }}>
+                <Pencil size={12} /> Edit
               </button>
             )}
           </div>
@@ -4151,20 +4151,54 @@ function WorkOrderHistory({ wo, history, sortLog, team, onAddTeamMember, onUpdat
   );
 }
 
+// When a logged piece of work ran. The app stamps an entry when the clock
+// is stopped and logged, so that stamp is the end and the start is the
+// length before it.
+const workEnd = (e) => (e?.startedAt ? new Date(e.startedAt) : e?.date ? new Date(`${e.date}T12:00:00`) : null);
+const workStart = (e) => { const end = workEnd(e); return end ? new Date(end.getTime() - (Number(e.seconds) || 0) * 1000) : null; };
+
 // Fix the time and who on a logged piece of work, right from the order's
-// history. Boards and stock stay as they were logged.
+// history or the end of day check. Mostly for someone who forgot to stop
+// the clock: set when they really stopped and the length follows. Boards
+// and stock stay as they were logged. Any change takes the entry back off
+// the shift lead's checked list, so it gets looked at again.
 function WorkTimeEditor({ entry, team, onAddTeamMember, onSave, onCancel }) {
   const [crew, setCrew] = useState(entry.crew?.length ? entry.crew : (entry.by ? entry.by.split(" + ").filter(Boolean) : []));
+  const [start, setStart] = useState(toLocalInput(workStart(entry)?.toISOString()));
+  const [end, setEnd] = useState(toLocalInput(workEnd(entry)?.toISOString()));
+  const startMs = start ? new Date(start).getTime() : NaN;
+  const endMs = end ? new Date(end).getTime() : NaN;
+  const sec = Number.isFinite(startMs) && Number.isFinite(endMs) ? Math.round((endMs - startMs) / 1000) : NaN;
+  const bad = !Number.isFinite(sec) || sec < 0;
+  // Typing hours and minutes moves the stop time.
+  const setLength = (s) => { if (Number.isFinite(startMs)) setEnd(toLocalInput(new Date(startMs + s * 1000).toISOString())); };
   return (
     <div className="px-4 pb-3">
       <div className="rounded-sm p-3" style={{ background: C.paper, border: `1px solid ${C.kraft}` }}>
-        <div className="text-xs mb-1" style={{ color: C.faint, fontFamily: MONO }}>WHO</div>
         <CrewSelect team={team || []} crew={crew} onChange={setCrew} onAddMember={onAddTeamMember} />
-        <div className="text-xs mt-3 mb-1" style={{ color: C.faint, fontFamily: MONO }}>HOW LONG</div>
-        <TimeEdit
-          seconds={Number(entry.seconds) || 0} saveLabel="Save" onCancel={onCancel}
-          onSave={(sec) => onSave({ seconds: sec, crew, by: crew.join(" + ") })}
-        />
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3">
+          <label className="block">
+            <div className="text-xs mb-1" style={{ color: C.faint, fontFamily: MONO }}>STARTED</div>
+            <input type="datetime-local" style={inputStyle} value={start} onChange={(e) => setStart(e.target.value)} />
+          </label>
+          <label className="block">
+            <div className="text-xs mb-1" style={{ color: C.faint, fontFamily: MONO }}>STOPPED</div>
+            <input type="datetime-local" style={inputStyle} value={end} onChange={(e) => setEnd(e.target.value)} />
+          </label>
+        </div>
+        <div className="text-xs mt-3 mb-1" style={{ color: C.faint, fontFamily: MONO }}>OR SET HOW LONG</div>
+        <TimeEdit key={bad ? "bad" : sec} seconds={bad ? 0 : sec} saveLabel="Use this" onSave={setLength} />
+        <div className="flex items-center gap-2 flex-wrap mt-3">
+          <span style={{ fontFamily: MONO, fontWeight: 800, color: bad ? C.redwood : C.ink }}>
+            {bad ? "Stopped is before started" : fmtDuration(sec)}
+          </span>
+          <span className="flex-1" />
+          <Btn kind="primary" disabled={bad} onClick={() => !bad && onSave({
+            seconds: sec, startedAt: new Date(endMs).toISOString(), date: localDay(new Date(endMs).toISOString()),
+            crew, by: crew.join(" + "), checkedBy: "", checkedAt: "",
+          })}><Check size={13} /> Save</Btn>
+          <Btn onClick={onCancel}>Cancel</Btn>
+        </div>
       </div>
     </div>
   );
@@ -11825,7 +11859,7 @@ function ScheduleTab({ schedule, onChange, team, workOrders, me, onOpenWO }) {
   );
 }
 
-function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAddTeamMember, runGrouped, haul, onHaulChange }) {
+function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAddTeamMember, runGrouped, haul, onHaulChange, sortLog, workOrders, onUpdateSort, onPatchSort, onOpenWO, me }) {
   const [view, setView] = useState("clock");
   const [day, setDay] = useState(today());
   const [editingId, setEditingId] = useState(null);
@@ -12221,7 +12255,7 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
   return (
     <div className="max-w-3xl">
       <div className="flex flex-wrap gap-1 mb-4">
-        {[["clock", "Clock", Timer], ["timesheet", "Timesheets", CalendarDays], ["payroll", "Payroll", ClipboardList], ["haul", "Trucks & dumps", Truck]].map(([id, label, Icon]) => (
+        {[["clock", "Clock", Timer], ["timesheet", "Timesheets", CalendarDays], ["payroll", "Payroll", ClipboardList], ["endofday", "End of day", ListChecks], ["haul", "Trucks & dumps", Truck]].map(([id, label, Icon]) => (
           <button
             key={id} onClick={() => setView(id)}
             className="flex items-center gap-1.5 px-4 py-2 rounded-sm text-xs"
@@ -12235,10 +12269,213 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
       {view === "clock" && <ClockView />}
       {view === "timesheet" && <TimesheetView />}
       {view === "payroll" && <PayrollView />}
+      {view === "endofday" && (
+        <EndOfDayView shifts={shifts} onShiftsChange={onChange} sortLog={sortLog || []} workOrders={workOrders || []}
+          team={team} me={me || whoWorking} onAddTeamMember={onAddTeamMember}
+          onUpdateSort={onUpdateSort} onPatchSort={onPatchSort} onOpenWO={onOpenWO} />
+      )}
       {view === "haul" && (
         <TrucksDumpsView entries={haul} onChange={onHaulChange} team={team}
           whoWorking={whoWorking} setWhoWorking={setWhoWorking} onAddTeamMember={onAddTeamMember} />
       )}
+    </div>
+  );
+}
+
+/* ---------------- End of day ----------------
+   The shift lead's check at the end of each day: who was on the clock,
+   and who logged time on what, with the numbers. They read it over, fix
+   anything that's off (someone who forgot to stop a clock), and tap
+   Looks right. That's also the backstop for forgotten clock-outs: a
+   clock still running, a shift never closed, or more work time than
+   clock time shows up here in red the same day instead of on payday.
+
+   A check is stored on the entry itself (checkedBy, checkedAt), so it
+   needs nothing new in the database. Editing an entry clears its check. */
+const EOD_LONG_SEC = 6 * 3600; // one stretch of work this long gets a second look
+
+function EndOfDayView({ shifts, onShiftsChange, sortLog, workOrders, team, me, onAddTeamMember, onUpdateSort, onPatchSort, onOpenWO }) {
+  const [day, setDay] = useState(today());
+  // Whoever is signed in on this device, unless the lead picks their name.
+  const [whoWorking, setWhoWorking] = useState(me || "");
+  const [editing, setEditing] = useState(null);
+  const isToday = day === today();
+  const now = useNow(isToday);
+  const woById = useMemo(() => Object.fromEntries(workOrders.map((w) => [w.id, w])), [workOrders]);
+
+  const work = sortLog.filter((e) => (e.startedAt ? localDay(e.startedAt) : e.date) === day && (Number(e.seconds) || 0) > 0);
+  const dayShifts = shifts.filter((s) => s.clockIn && localDay(s.clockIn) === day);
+  const crewOf = (e) => (e.crew?.length ? e.crew : (e.by || "").split(" + ").filter(Boolean));
+  // Clocks still going on an order. Only today: an old one still running
+  // is on the order itself and shows up when they open it.
+  const running = isToday ? workOrders.filter((w) => !w.archived).flatMap((w) => woSessions(w).map((c) => ({ wo: w, c }))) : [];
+
+  const people = [...new Set([...dayShifts.map((s) => s.person), ...work.flatMap(crewOf)].filter(Boolean))].sort();
+  const stamp = () => ({ checkedBy: whoWorking, checkedAt: new Date().toISOString() });
+  const checkWork = (ids) => whoWorking && onPatchSort?.(ids, stamp());
+  const uncheckWork = (id) => onPatchSort?.([id], { checkedBy: "", checkedAt: "" });
+  const checkShifts = (ids) => whoWorking && onShiftsChange(shifts.map((s) => (ids.includes(s.id) ? { ...s, ...stamp() } : s)));
+  const uncheckShift = (id) => onShiftsChange(shifts.map((s) => (s.id === id ? { ...s, checkedBy: "", checkedAt: "" } : s)));
+
+  const total = work.length + dayShifts.length;
+  const done = work.filter((e) => e.checkedBy).length + dayShifts.filter((s) => s.checkedBy).length;
+  const woLabel = (e) => {
+    const w = woById[e.workOrderId];
+    return w ? `${w.number}${w.customerName ? ` · ${w.customerName}` : ""}` : e.workOrderNumber || (e.runNumber ? `Run ${e.runNumber}` : "No order");
+  };
+  const shiftDay = (d) => new Date(`${d}T12:00:00`).toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" });
+  const moveDay = (n) => { const d = new Date(`${day}T12:00:00`); d.setDate(d.getDate() + n); setDay(localDay(d.toISOString())); };
+
+  const Flag = ({ children }) => (
+    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm text-xs" style={{ background: "#F6E0DA", color: C.redwood, fontFamily: MONO, fontWeight: 700 }}>
+      <AlertTriangle size={11} /> {children}
+    </span>
+  );
+  const CheckBtn = ({ item, onCheck, onUncheck }) => item.checkedBy ? (
+    <button onClick={onUncheck} title="Tap to undo" className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-sm"
+      style={{ fontFamily: MONO, background: "#E3EEDC", color: C.moss, fontWeight: 700 }}>
+      <Check size={12} /> {item.checkedBy}
+    </button>
+  ) : (
+    <Btn kind="moss" disabled={!whoWorking} onClick={onCheck}><Check size={13} /> Looks right</Btn>
+  );
+
+  return (
+    <div>
+      <div className="rounded-sm p-4 mb-4" style={{ background: C.panel, border: `1px solid ${C.kraftDark}` }}>
+        <div className="flex items-center gap-2 flex-wrap mb-3">
+          <Btn onClick={() => moveDay(-1)}><ChevronLeft size={14} /></Btn>
+          <input type="date" style={{ ...inputStyle, width: "auto" }} value={day} onChange={(e) => e.target.value && setDay(e.target.value)} />
+          <Btn onClick={() => moveDay(1)} disabled={isToday}><ChevronRight size={14} /></Btn>
+          {!isToday && <Btn onClick={() => setDay(today())}>Today</Btn>}
+          <span className="flex-1" />
+          <span style={{ fontFamily: MONO, fontSize: 12, color: done === total && total ? C.moss : C.faint, fontWeight: 700 }}>
+            {total ? `${done} of ${total} checked` : ""}
+          </span>
+        </div>
+        <div style={{ fontWeight: 800, fontSize: 18 }}>{shiftDay(day)}</div>
+        <div className="text-sm mt-1" style={{ color: C.faint }}>
+          Read each line. If it's right, tap Looks right. If it's off, tap Edit and fix it first.
+        </div>
+        <div className="mt-3 max-w-xs">
+          <Field label="Shift lead checking">
+            <WhoSelect team={team} current={whoWorking} onChange={setWhoWorking} onAddMember={onAddTeamMember} />
+          </Field>
+          {!whoWorking && <div className="text-xs mt-1" style={{ color: C.redwood }}>Pick your name to check lines off.</div>}
+        </div>
+      </div>
+
+      {running.length > 0 && (
+        <div className="rounded-sm p-4 mb-4" style={{ background: "#FBEFEA", border: `1px solid ${C.redwood}` }}>
+          <div className="flex items-center gap-1.5 mb-2" style={{ fontWeight: 800, color: C.redwood }}>
+            <AlertTriangle size={15} /> Clocks still going on orders ({running.length})
+          </div>
+          <div className="text-sm mb-2" style={{ color: C.ink }}>Before everyone leaves, each of these should be stopped and logged, or still really be going.</div>
+          {running.map(({ wo, c }) => (
+            <div key={`${wo.id}-${c.id}`} className="flex items-center gap-2 flex-wrap py-1.5" style={{ borderTop: `1px solid ${C.kraft}` }}>
+              <span style={{ fontFamily: MONO, fontWeight: 800, color: c.runningSince ? C.moss : C.gold, minWidth: 64 }}>
+                {c.runningSince ? "● " : "❚❚ "}{fmtDuration(sessionWallSec(c, now)).slice(0, 5)}
+              </span>
+              <span className="flex-1 min-w-0 text-sm">
+                <b>{(c.crew || []).join(" + ") || "No name"}</b> · {sessionJobsLabel(c)} · {wo.number}
+                {c.runningSince && <span style={{ color: C.faint }}> · since {fmtClock(c.runningSince)}</span>}
+              </span>
+              {onOpenWO && <Btn onClick={() => onOpenWO(wo.id)}>Open order</Btn>}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {people.length === 0 ? (
+        <div className="rounded-sm p-6 text-center text-sm" style={{ background: C.panel, border: `1px solid ${C.kraftDark}`, color: C.faint }}>
+          Nobody clocked in or logged work on this day.
+        </div>
+      ) : people.map((p) => {
+        const mineShifts = dayShifts.filter((s) => s.person === p).sort((a, b) => String(a.clockIn).localeCompare(String(b.clockIn)));
+        const mineWork = work.filter((e) => crewOf(e).includes(p)).sort((a, b) => (workStart(a) || 0) - (workStart(b) || 0));
+        const clockSec = mineShifts.reduce((t, s) => t + shiftSeconds(s, now), 0);
+        const workSec = mineWork.reduce((t, e) => t + (Number(e.seconds) || 0), 0);
+        const openShift = mineShifts.some((s) => !s.clockOut);
+        const lastOut = mineShifts.filter((s) => s.clockOut).map((s) => new Date(s.clockOut).getTime()).sort().pop();
+        const unchecked = [...mineWork.filter((e) => !e.checkedBy).map((e) => e.id)];
+        const uncheckedShifts = mineShifts.filter((s) => !s.checkedBy).map((s) => s.id);
+        return (
+          <div key={p} className="rounded-sm overflow-hidden mb-4" style={{ background: C.panel, border: `1px solid ${C.kraftDark}` }}>
+            <div className="px-4 py-3 flex items-center gap-3 flex-wrap" style={{ borderBottom: `1px solid ${C.kraftDark}` }}>
+              <span style={{ fontWeight: 800, fontSize: 16 }}>{p}</span>
+              <span style={{ fontFamily: MONO, fontSize: 12, color: C.faint }}>
+                clock {fmtDuration(clockSec).slice(0, 5)} · work logged {fmtDuration(workSec).slice(0, 5)}
+              </span>
+              {mineShifts.length > 0 && workSec > clockSec + 15 * 60 && <Flag>more work than clock time</Flag>}
+              {mineShifts.length === 0 && <Flag>logged work, never clocked in</Flag>}
+              <span className="flex-1" />
+              {(unchecked.length + uncheckedShifts.length) > 1 && (
+                <Btn disabled={!whoWorking} onClick={() => { checkWork(unchecked); checkShifts(uncheckedShifts); }}><Check size={13} /> All of {p}'s look right</Btn>
+              )}
+            </div>
+
+            {mineShifts.map((s) => (
+              <div key={s.id} className="px-4 py-2 flex items-center gap-x-3 gap-y-1 flex-wrap text-sm" style={{ borderBottom: `1px solid ${C.kraft}` }}>
+                <Clock size={14} style={{ color: C.faint }} />
+                <span className="flex-1 min-w-0">
+                  On the clock <b style={{ fontFamily: MONO }}>{fmtClock(s.clockIn)} to {s.clockOut ? fmtClock(s.clockOut) : "still in"}</b>
+                  {(s.breaks || []).length > 0 && <span style={{ color: C.faint }}> · {(s.breaks || []).length} break</span>}
+                  {" "}{!s.clockOut && (isToday ? <Flag>not clocked out</Flag> : <Flag>never clocked out</Flag>)}
+                  {s.clockOut && shiftSeconds(s) > 11 * 3600 && <Flag>over 11 hours</Flag>}
+                </span>
+                <span style={{ fontFamily: MONO, fontWeight: 800 }}>{fmtDuration(shiftSeconds(s, now)).slice(0, 5)}</span>
+                <CheckBtn item={s} onCheck={() => checkShifts([s.id])} onUncheck={() => uncheckShift(s.id)} />
+              </div>
+            ))}
+            {mineShifts.length > 0 && (
+              <div className="px-4 py-1 text-xs" style={{ color: C.faint, borderBottom: `1px solid ${C.kraft}` }}>
+                Clock times are fixed on the Timesheets page.
+              </div>
+            )}
+
+            {mineWork.length === 0 ? (
+              <div className="px-4 py-3 text-sm" style={{ color: C.faint }}>No work logged on any order.</div>
+            ) : mineWork.map((e) => {
+              const st = workStart(e), en = workEnd(e);
+              const long = (Number(e.seconds) || 0) >= EOD_LONG_SEC;
+              const pastOut = !openShift && lastOut && en && en.getTime() > lastOut + 15 * 60 * 1000;
+              const boards = Number(e.inboundBoards ?? e.rawBoards) || 0;
+              const others = crewOf(e).filter((n) => n !== p);
+              const key = `${p}-${e.id}`;
+              return (
+                <div key={e.id} style={{ borderBottom: `1px solid ${C.kraft}` }}>
+                  <div className="px-4 py-2 flex items-center gap-x-3 gap-y-1 flex-wrap text-sm">
+                    <Timer size={14} style={{ color: C.moss }} />
+                    <span className="flex-1 min-w-0" style={{ overflowWrap: "anywhere" }}>
+                      <b>{stepLabel(e.step || "sorting")}</b> on{" "}
+                      {e.workOrderId && woById[e.workOrderId] && onOpenWO
+                        ? <button className="underline" onClick={() => onOpenWO(e.workOrderId)}>{woLabel(e)}</button>
+                        : woLabel(e)}
+                      <span style={{ fontFamily: MONO, color: C.faint }}> · {st ? fmtClock(st.toISOString()) : "?"} to {en ? fmtClock(en.toISOString()) : "?"}</span>
+                      {boards > 0 && <span style={{ color: C.faint }}> · {num(boards)} boards</span>}
+                      {others.length > 0 && <span style={{ color: C.faint }}> · with {others.join(", ")}</span>}
+                      {" "}{long && <Flag>long stretch, forgot to stop?</Flag>}
+                      {" "}{pastOut && <Flag>runs past clock out</Flag>}
+                    </span>
+                    <span style={{ fontFamily: MONO, fontWeight: 800 }}>{fmtDuration(Number(e.seconds) || 0).slice(0, 5)}</span>
+                    {onUpdateSort && editing !== key && (
+                      <button onClick={() => setEditing(key)} className="flex items-center gap-1 text-xs px-2 py-1 rounded-sm" style={{ fontFamily: MONO, border: `1px solid ${C.kraftDark}` }}>
+                        <Pencil size={12} /> Edit
+                      </button>
+                    )}
+                    <CheckBtn item={e} onCheck={() => checkWork([e.id])} onUncheck={() => uncheckWork(e.id)} />
+                  </div>
+                  {editing === key && (
+                    <WorkTimeEditor entry={e} team={team} onAddTeamMember={onAddTeamMember}
+                      onSave={(patch) => { onUpdateSort(e, { ...e, ...patch }); setEditing(null); }}
+                      onCancel={() => setEditing(null)} />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -14567,6 +14804,10 @@ export default function App() {
             whoWorking={whoWorking} setWhoWorking={setWhoWorking}
             onAddTeamMember={addTeamMember} runGrouped={runGrouped}
             haul={haul} onHaulChange={setHaul}
+            sortLog={sortLog} workOrders={workOrders} onUpdateSort={updateSortEntry}
+            onPatchSort={(ids, patch) => setSortLog(sortLog.map((e) => (ids.includes(e.id) ? { ...e, ...patch } : e)))}
+            onOpenWO={(id) => { setActiveWOId(id); goTab("orders"); setOrdersSubTab("workorders"); }}
+            me={deviceUser}
           />
         )}
         {tab === "reports" && (
