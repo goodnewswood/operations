@@ -3243,18 +3243,22 @@ function StartWorkModal({ wo, products, team, onAddTeamMember, onStart, onClose 
   const [crew, setCrew] = useState([]);
   const [screen, setScreen] = useState("who");
   const [selected, setSelected] = useState([]); // job keys, in the order picked
+  const [showAll, setShowAll] = useState(false);
 
-  // Every (line, step) combination still open on this order — a line
+  // Every (line, step) combination still open on this order. A line
   // already marked done, or a step already unchecked for it, isn't
-  // offered as something to start.
-  const jobs = (wo.lines || [])
-    .filter((l) => !l.done)
-    .flatMap((l) => {
-      const p = products.find((x) => x.id === l.productId);
-      return PROCESS_STEPS
-        .filter((s) => l.steps && l.steps[s.id] && !l.stepsDone?.[s.id])
-        .map((s) => ({ key: `${l.id}:${s.id}`, line: l, product: p, step: s }));
-    });
+  // offered at first. "Show every step" lists the rest too, so one
+  // stray untick on the order never locks the crew out of a job.
+  const openLines = (wo.lines || []).filter((l) => !l.done);
+  const jobsFor = (all) => openLines.flatMap((l) => {
+    const p = products.find((x) => x.id === l.productId);
+    return PROCESS_STEPS
+      .filter((s) => all ? s.id !== "mill" : (l.steps && l.steps[s.id] && !l.stepsDone?.[s.id]))
+      .map((s) => ({ key: `${l.id}:${s.id}`, line: l, product: p, step: s }));
+  });
+  const plannedJobs = jobsFor(false);
+  const plannedKeys = new Set(plannedJobs.map((j) => j.key));
+  const jobs = showAll ? [...plannedJobs, ...jobsFor(true).filter((j) => !plannedKeys.has(j.key))] : plannedJobs;
 
   const toggleJob = (key) => setSelected((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
 
@@ -3305,7 +3309,7 @@ function StartWorkModal({ wo, products, team, onAddTeamMember, onStart, onClose 
             </div>
             {jobs.length === 0 ? (
               <div className="text-sm text-center py-6" style={{ color: C.faint }}>
-                Nothing left checked off on this order's line items. Add steps on the work order itself first.
+                Nothing left checked off on this order's line items. Tap "Show every step" below to pick one anyway.
               </div>
             ) : (
               <div className="grid gap-2 sm:grid-cols-2">
@@ -3318,11 +3322,18 @@ function StartWorkModal({ wo, products, team, onAddTeamMember, onStart, onClose 
                       style={{ background: on ? C.ink : C.paper, color: on ? "#fff" : C.ink, border: `1px solid ${on ? C.ink : C.kraft}` }}
                     >
                       <div style={{ fontWeight: 700 }}>{on ? "✓ " : ""}{job.step.label}</div>
-                      <div style={{ fontSize: 12, color: on ? C.kraftDark : C.faint }}>{job.product?.sku || job.line.desc || "Custom item"}</div>
+                      <div style={{ fontSize: 12, color: on ? C.kraftDark : C.faint }}>
+                        {job.product?.sku || job.line.desc || "Custom item"}{plannedKeys.has(job.key) ? "" : " · not on the plan"}
+                      </div>
                     </button>
                   );
                 })}
               </div>
+            )}
+            {openLines.length > 0 && (
+              <button onClick={() => setShowAll((v) => !v)} className="mt-3 text-xs underline" style={{ color: C.faint }}>
+                {showAll ? "Show only the planned steps" : "Doing a step that isn't listed? Show every step"}
+              </button>
             )}
             <div className="mt-4 flex gap-2">
               <Btn onClick={() => setScreen("who")}><ChevronLeft size={14} /> Back</Btn>
