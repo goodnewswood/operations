@@ -9,7 +9,7 @@ import {
   Ruler, Palette, StickyNote, ClipboardList, Truck, RefreshCw,
   Play, Pause, Square, Timer, CalendarDays, Tag, QrCode, Printer,
   FileText, X, Search, Pencil, Star, Settings, Menu, ExternalLink,
-  Archive, RotateCcw, GripVertical, Mail, Camera, ChevronRight, ListChecks, ShoppingCart
+  Archive, RotateCcw, GripVertical, Mail, Camera, ChevronRight, ListChecks, ShoppingCart, Wrench
 } from "lucide-react";
 
 /* ============================================================
@@ -78,6 +78,7 @@ const KEY = {
   tasks: "gnws-shared-tasks-v1",
   runs: "gnws-shared-runs-v1",
   haul: "gnws-shared-haul-v1", // Trucks & dumps: what we owe Ero and Buck
+  equipment: "gnws-shared-equipment-v1", // Vehicles & equipment: each one, its service log, problems and schedule
   // GNWS Office owns these. Ops loads them only so a work order edit can
   // carry its dates and customer up to them (see carryWorkOrderUp).
   quotes: "gnws-shared-quotes-v1",
@@ -12292,14 +12293,17 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
 
    A check is stored on the entry itself (checkedBy, checkedAt), so it
    needs nothing new in the database. Editing an entry clears its check. */
+// The shop's today. today() is the UTC date, which flips at 4 pm here,
+// right when the lead sits down to check the day.
+const localToday = () => localDay(new Date().toISOString());
 const EOD_LONG_SEC = 6 * 3600; // one stretch of work this long gets a second look
 
 function EndOfDayView({ shifts, onShiftsChange, sortLog, workOrders, team, me, onAddTeamMember, onUpdateSort, onPatchSort, onOpenWO }) {
-  const [day, setDay] = useState(today());
+  const [day, setDay] = useState(localToday());
   // Whoever is signed in on this device, unless the lead picks their name.
   const [whoWorking, setWhoWorking] = useState(me || "");
   const [editing, setEditing] = useState(null);
-  const isToday = day === today();
+  const isToday = day === localToday();
   const now = useNow(isToday);
   const woById = useMemo(() => Object.fromEntries(workOrders.map((w) => [w.id, w])), [workOrders]);
 
@@ -12347,7 +12351,7 @@ function EndOfDayView({ shifts, onShiftsChange, sortLog, workOrders, team, me, o
           <Btn onClick={() => moveDay(-1)}><ChevronLeft size={14} /></Btn>
           <input type="date" style={{ ...inputStyle, width: "auto" }} value={day} onChange={(e) => e.target.value && setDay(e.target.value)} />
           <Btn onClick={() => moveDay(1)} disabled={isToday}><ChevronRight size={14} /></Btn>
-          {!isToday && <Btn onClick={() => setDay(today())}>Today</Btn>}
+          {!isToday && <Btn onClick={() => setDay(localToday())}>Today</Btn>}
           <span className="flex-1" />
           <span style={{ fontFamily: MONO, fontSize: 12, color: done === total && total ? C.moss : C.faint, fontWeight: 700 }}>
             {total ? `${done} of ${total} checked` : ""}
@@ -12476,6 +12480,357 @@ function EndOfDayView({ shifts, onShiftsChange, sortLog, workOrders, team, me, o
           </div>
         );
       })}
+    </div>
+  );
+}
+
+/* ---------------- Vehicles & equipment ----------------
+   The trucks, trailers, forklift and big shop machines, and what's been
+   done to each. One list holds it all, row by row:
+   - kind "unit": a vehicle or machine (name, plate or serial, meter)
+   - kind "service": work done (date, who did it, what, cost, receipt photos)
+   - kind "problem": something wrong, reported by anyone, open until fixed
+   - kind "rule": a service schedule ("oil every 5,000 mi", "registration
+     every 12 months"). It counts from the last service logged against it.
+   Rows instead of one record per vehicle, so two people logging on the
+   same truck at once both keep their entry. */
+const EQ_METERS = { mi: "miles", hr: "hours", "": "no meter" };
+const eqDay = (d) => (d ? new Date(`${d}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "");
+const eqAddMonths = (d, n) => { const x = new Date(`${d}T12:00:00`); x.setMonth(x.getMonth() + Number(n)); return localDay(x.toISOString()); };
+
+// Where a schedule stands: when it's next due and whether that's soon.
+function eqRuleStatus(rule, unit, services) {
+  const last = services.filter((sv) => sv.ruleId === rule.id).sort((a, b) => String(b.date).localeCompare(String(a.date)))[0];
+  if (rule.per === "months") {
+    const from = last?.date || rule.fromDate;
+    if (!from) return { label: "never done", state: "due" };
+    const next = eqAddMonths(from, rule.every);
+    const days = Math.round((new Date(`${next}T12:00:00`) - new Date(`${localToday()}T12:00:00`)) / 86400000);
+    return { next, label: days < 0 ? `${-days} days overdue` : days === 0 ? "due today" : `due ${eqDay(next)}`, state: days <= 0 ? "due" : days <= 30 ? "soon" : "ok" };
+  }
+  const from = Number(last?.meter ?? rule.fromMeter);
+  const now = Number(unit.meter);
+  if (!Number.isFinite(from) || !Number.isFinite(now) || unit.meter === "" || unit.meter == null) return { label: "set the current reading", state: "ok" };
+  const left = from + Number(rule.every) - now;
+  return { label: left <= 0 ? `${num(-left)} ${rule.per} overdue` : `${num(left)} ${rule.per} to go`, state: left <= 0 ? "due" : left <= Number(rule.every) * 0.1 ? "soon" : "ok" };
+}
+
+function EquipmentTab({ rows, onChange, team, me, onAddTeamMember }) {
+  const list = rows || [];
+  const units = list.filter((r) => r.kind === "unit" && !r.archived).sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === "vehicle" ? -1 : 1));
+  const [openId, setOpenId] = useState(null);
+  const [adding, setAdding] = useState(false);
+  const open = units.find((u) => u.id === openId);
+  const add = (row) => onChange([{ id: uid(), at: new Date().toISOString(), ...row }, ...list]);
+  const patch = (id, p) => onChange(list.map((r) => (r.id === id ? { ...r, ...p } : r)));
+  const remove = (id) => onChange(list.filter((r) => r.id !== id));
+  const of = (u, kind) => list.filter((r) => r.kind === kind && r.unitId === u.id);
+  const statusOf = (u) => {
+    const problems = of(u, "problem").filter((r) => !r.fixedAt).length;
+    const svc = of(u, "service");
+    const rules = of(u, "rule").map((r) => eqRuleStatus(r, u, svc));
+    const last = svc.map((x) => x.date).sort().pop();
+    return { problems, due: rules.filter((r) => r.state === "due").length, soon: rules.filter((r) => r.state === "soon").length, last };
+  };
+
+  if (open) return <EquipmentDetail unit={open} list={list} of={of} add={add} patch={patch} remove={remove} team={team} me={me} onAddTeamMember={onAddTeamMember} onBack={() => setOpenId(null)} />;
+
+  return (
+    <div className="max-w-4xl">
+      <div className="flex items-center gap-2 flex-wrap mb-4">
+        <div style={{ fontWeight: 800, fontSize: 20 }}>Vehicles & equipment</div>
+        <span className="flex-1" />
+        <Btn kind="primary" onClick={() => setAdding(!adding)}><Plus size={14} /> Add one</Btn>
+      </div>
+      {adding && <EquipmentUnitForm onSave={(u) => { add({ kind: "unit", ...u }); setAdding(false); }} onCancel={() => setAdding(false)} />}
+      {units.length === 0 && !adding && (
+        <div className="rounded-sm p-6 text-center text-sm" style={{ background: C.panel, border: `1px solid ${C.kraftDark}`, color: C.faint }}>Nothing here yet. Add the first vehicle or machine.</div>
+      )}
+      {[["vehicle", "Vehicles"], ["machine", "Shop machines"]].map(([type, label]) => {
+        const these = units.filter((u) => (u.type || "machine") === type);
+        if (!these.length) return null;
+        return (
+          <div key={type} className="mb-5">
+            <div className="text-xs mb-2" style={{ fontFamily: MONO, color: C.faint, letterSpacing: "0.08em" }}>{label.toUpperCase()}</div>
+            <div className="grid gap-2" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))" }}>
+              {these.map((u) => {
+                const st = statusOf(u);
+                return (
+                  <button key={u.id} onClick={() => setOpenId(u.id)} className="text-left rounded-sm p-3"
+                    style={{ background: C.panel, border: `1px solid ${st.problems || st.due ? C.redwood : C.kraftDark}` }}>
+                    <div className="flex items-center gap-1.5" style={{ fontWeight: 800 }}>
+                      {type === "vehicle" ? <Truck size={15} /> : <Wrench size={15} />} {u.name}
+                    </div>
+                    <div className="text-xs mt-1" style={{ fontFamily: MONO, color: C.faint }}>
+                      {u.meterUnit && u.meter !== "" && u.meter != null ? `${num(u.meter)} ${EQ_METERS[u.meterUnit]} · ` : ""}
+                      {st.last ? `last service ${eqDay(st.last)}` : "no service logged"}
+                    </div>
+                    <div className="flex flex-wrap gap-1 mt-2">
+                      {st.problems > 0 && <EqChip tone="bad">{st.problems} open problem{st.problems > 1 ? "s" : ""}</EqChip>}
+                      {st.due > 0 && <EqChip tone="bad">{st.due} service due</EqChip>}
+                      {st.soon > 0 && <EqChip tone="warn">{st.soon} due soon</EqChip>}
+                      {!st.problems && !st.due && !st.soon && <EqChip tone="ok">all good</EqChip>}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+const EqChip = ({ tone, children }) => (
+  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm text-xs" style={{
+    fontFamily: MONO, fontWeight: 700,
+    background: tone === "bad" ? "#F6E0DA" : tone === "warn" ? "#F6EBCF" : "#E3EEDC",
+    color: tone === "bad" ? C.redwood : tone === "warn" ? "#8A6A12" : C.moss,
+  }}>{tone === "bad" && <AlertTriangle size={11} />}{children}</span>
+);
+
+function EquipmentUnitForm({ unit, onSave, onCancel }) {
+  const [f, setF] = useState({ name: "", type: "vehicle", meterUnit: "mi", meter: "", plate: "", serial: "", notes: "", ...(unit || {}) });
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  return (
+    <div className="rounded-sm p-4 mb-4" style={{ background: C.panel, border: `1px solid ${C.kraftDark}` }}>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <Field label="Name" required><input style={inputStyle} value={f.name} onChange={set("name")} placeholder="93 Allison flatbed" /></Field>
+        <Field label="Kind">
+          <select style={inputStyle} value={f.type} onChange={set("type")}><option value="vehicle">Vehicle or trailer</option><option value="machine">Shop machine</option></select>
+        </Field>
+        <Field label="Meter">
+          <select style={inputStyle} value={f.meterUnit} onChange={set("meterUnit")}>
+            <option value="mi">Miles (odometer)</option><option value="hr">Hours (hour meter)</option><option value="">No meter</option>
+          </select>
+        </Field>
+        {f.meterUnit && <Field label={`Current ${EQ_METERS[f.meterUnit]}`}><input type="number" style={inputStyle} value={f.meter} onChange={set("meter")} /></Field>}
+        <Field label="Plate"><input style={inputStyle} value={f.plate} onChange={set("plate")} /></Field>
+        <Field label="VIN or serial"><input style={inputStyle} value={f.serial} onChange={set("serial")} /></Field>
+      </div>
+      <div className="mt-3"><Field label="Notes"><textarea rows={2} style={inputStyle} value={f.notes} onChange={set("notes")} placeholder="Oil type, tire size, quirks" /></Field></div>
+      <div className="flex gap-2 mt-3">
+        <Btn kind="primary" disabled={!f.name.trim()} onClick={() => onSave({ ...f, name: f.name.trim(), meter: f.meterUnit && f.meter !== "" ? Number(f.meter) : "" })}><Check size={13} /> Save</Btn>
+        <Btn onClick={onCancel}>Cancel</Btn>
+      </div>
+    </div>
+  );
+}
+
+// Log or fix a piece of work on one vehicle or machine.
+function EquipmentServiceForm({ unit, rules, entry, me, onSave, onCancel }) {
+  const [f, setF] = useState({ date: localToday(), what: "", doneBy: "", cost: "", meter: unit.meter ?? "", ruleId: "", note: "", photos: [], ...(entry || {}) });
+  const [busy, setBusy] = useState(false);
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  const addPhotos = async (e) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = "";
+    if (!files.length) return;
+    setBusy(true);
+    try { const added = await Promise.all(files.map(photoFromFile)); setF((x) => ({ ...x, photos: [...(x.photos || []), ...added] })); }
+    catch { window.alert("Couldn't read that photo. Try another one."); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div className="rounded-sm p-4 mb-4" style={{ background: C.paper, border: `1px solid ${C.kraftDark}` }}>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <Field label="What was done" required><input style={inputStyle} value={f.what} onChange={set("what")} placeholder="Oil change, new tires, repair" /></Field>
+        <Field label="Date"><input type="date" style={inputStyle} value={f.date} onChange={set("date")} /></Field>
+        <Field label="Done by"><input style={inputStyle} value={f.doneBy} onChange={set("doneBy")} placeholder="Carl (mechanic), Leo, shop name" /></Field>
+        <Field label="Total cost ($)"><input type="number" style={inputStyle} value={f.cost} onChange={set("cost")} /></Field>
+        {unit.meterUnit && <Field label={`${EQ_METERS[unit.meterUnit]} at the time`}><input type="number" style={inputStyle} value={f.meter} onChange={set("meter")} /></Field>}
+        {rules.length > 0 && (
+          <Field label="Counts as scheduled">
+            <select style={inputStyle} value={f.ruleId} onChange={set("ruleId")}>
+              <option value="">No, just this</option>
+              {rules.map((r) => <option key={r.id} value={r.id}>{r.what}</option>)}
+            </select>
+          </Field>
+        )}
+      </div>
+      <div className="mt-3"><Field label="Details"><textarea rows={5} style={inputStyle} value={f.note} onChange={set("note")} placeholder="Line by line: hours, parts, what was found" /></Field></div>
+      <div className="flex flex-wrap gap-2 items-center mt-3">
+        {(f.photos || []).map((ph) => (
+          <div key={ph.id} className="relative" style={{ width: 64, height: 64 }}>
+            <img src={photoSrc(ph)} alt="" className="w-full h-full object-cover rounded-sm" style={{ border: `1px solid ${C.kraftDark}` }} />
+            <button onClick={() => setF({ ...f, photos: f.photos.filter((x) => x.id !== ph.id) })} className="absolute -top-1.5 -right-1.5 rounded-full flex items-center justify-center" style={{ width: 20, height: 20, background: C.ink, color: "#fff" }} title="Remove photo"><X size={12} /></button>
+          </div>
+        ))}
+        <label className="flex items-center gap-1.5 rounded-sm cursor-pointer" style={{ padding: "6px 10px", border: `1px dashed ${C.kraftDark}`, color: C.faint, fontSize: 12, fontWeight: 700 }}>
+          <Camera size={14} /> {busy ? "Uploading…" : "Add receipt or photo"}
+          <input type="file" accept="image/*" multiple hidden onChange={addPhotos} disabled={busy} />
+        </label>
+      </div>
+      <div className="flex gap-2 mt-3">
+        <Btn kind="primary" disabled={!f.what.trim() || busy} onClick={() => onSave({
+          ...f, what: f.what.trim(), cost: f.cost === "" ? "" : Number(f.cost), meter: f.meter === "" ? "" : Number(f.meter),
+          loggedBy: entry?.loggedBy || me || "",
+        })}><Check size={13} /> Save</Btn>
+        <Btn onClick={onCancel}>Cancel</Btn>
+      </div>
+    </div>
+  );
+}
+
+function EquipmentDetail({ unit, of, add, patch, remove, team, me, onAddTeamMember, onBack }) {
+  const [mode, setMode] = useState(null); // "edit" | "service" | "problem" | "rule" | service id being edited
+  const [problem, setProblem] = useState("");
+  const [rule, setRule] = useState({ what: "", every: "", per: unit.meterUnit === "hr" ? "hr" : unit.meterUnit === "mi" ? "mi" : "months" });
+  const [reading, setReading] = useState("");
+  const [viewing, setViewing] = useState(null);
+  useBackLayer(true, onBack);
+  const services = of(unit, "service").sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(b.at).localeCompare(String(a.at)));
+  const problems = of(unit, "problem").sort((a, b) => (!!a.fixedAt - !!b.fixedAt) || String(b.at).localeCompare(String(a.at)));
+  const rules = of(unit, "rule");
+  const spent = services.reduce((t, x) => t + (Number(x.cost) || 0), 0);
+  const thisYear = String(new Date().getFullYear());
+  const spentYear = services.filter((x) => String(x.date).startsWith(thisYear)).reduce((t, x) => t + (Number(x.cost) || 0), 0);
+  // A service at a higher reading moves the meter forward too.
+  const saveService = (row, existing) => {
+    if (existing) patch(existing.id, row); else add({ kind: "service", unitId: unit.id, ...row });
+    if (unit.meterUnit && row.meter !== "" && Number(row.meter) > (Number(unit.meter) || 0)) patch(unit.id, { meter: Number(row.meter) });
+    setMode(null);
+  };
+  const panel = { background: C.panel, border: `1px solid ${C.kraftDark}` };
+  const head = (icon, label, btn) => (
+    <div className="px-4 py-3 flex items-center gap-2 flex-wrap" style={{ borderBottom: `1px solid ${C.kraftDark}` }}>
+      <span className="flex items-center gap-1.5" style={{ fontWeight: 800 }}>{icon} {label}</span>
+      <span className="flex-1" />{btn}
+    </div>
+  );
+
+  return (
+    <div className="max-w-3xl">
+      <div className="flex items-center gap-2 flex-wrap mb-3">
+        <Btn onClick={onBack}><ChevronLeft size={14} /> All vehicles</Btn>
+      </div>
+      {mode === "edit" ? (
+        <EquipmentUnitForm unit={unit} onSave={(u) => { patch(unit.id, u); setMode(null); }} onCancel={() => setMode(null)} />
+      ) : (
+        <div className="rounded-sm p-4 mb-4" style={panel}>
+          <div className="flex items-start gap-2 flex-wrap">
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-2" style={{ fontWeight: 800, fontSize: 20 }}>{unit.type === "vehicle" ? <Truck size={18} /> : <Wrench size={18} />} {unit.name}</div>
+              <div className="text-sm mt-1" style={{ color: C.faint }}>
+                {[unit.plate && `Plate ${unit.plate}`, unit.serial && `VIN/serial ${unit.serial}`].filter(Boolean).join(" · ")}
+              </div>
+              {unit.notes && <div className="text-sm mt-2" style={{ whiteSpace: "pre-wrap" }}>{unit.notes}</div>}
+            </div>
+            <Btn onClick={() => setMode("edit")}><Pencil size={13} /> Edit</Btn>
+          </div>
+          <div className="flex flex-wrap gap-x-6 gap-y-2 mt-3 items-end">
+            {unit.meterUnit && (
+              <div>
+                <div className="text-xs" style={{ fontFamily: MONO, color: C.faint }}>{EQ_METERS[unit.meterUnit].toUpperCase()}</div>
+                <div className="flex items-center gap-2">
+                  <span style={{ fontFamily: MONO, fontWeight: 800, fontSize: 18 }}>{unit.meter !== "" && unit.meter != null ? num(unit.meter) : "not set"}</span>
+                  <input type="number" placeholder="new reading" style={{ ...inputStyle, width: 120 }} value={reading} onChange={(e) => setReading(e.target.value)} />
+                  <Btn disabled={reading === ""} onClick={() => { patch(unit.id, { meter: Number(reading), meterAt: new Date().toISOString() }); setReading(""); }}>Update</Btn>
+                </div>
+              </div>
+            )}
+            <div>
+              <div className="text-xs" style={{ fontFamily: MONO, color: C.faint }}>SPENT</div>
+              <div style={{ fontFamily: MONO, fontWeight: 800, fontSize: 18 }}>{money(spentYear)} <span style={{ fontSize: 12, fontWeight: 400, color: C.faint }}>this year · {money(spent)} all time</span></div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="rounded-sm overflow-hidden mb-4" style={panel}>
+        {head(<AlertTriangle size={15} />, "Problems", mode !== "problem" && <Btn onClick={() => setMode("problem")}><Plus size={13} /> Report a problem</Btn>)}
+        {mode === "problem" && (
+          <div className="px-4 py-3 flex gap-2 flex-wrap" style={{ borderBottom: `1px solid ${C.kraft}` }}>
+            <input autoFocus style={{ ...inputStyle, flex: 1, minWidth: 200 }} value={problem} onChange={(e) => setProblem(e.target.value)} placeholder="Brakes feel soft, leaking oil..." />
+            <Btn kind="primary" disabled={!problem.trim()} onClick={() => { add({ kind: "problem", unitId: unit.id, text: problem.trim(), by: me || "" }); setProblem(""); setMode(null); }}>Save</Btn>
+            <Btn onClick={() => setMode(null)}>Cancel</Btn>
+          </div>
+        )}
+        {problems.length === 0 ? <div className="px-4 py-3 text-sm" style={{ color: C.faint }}>Nothing reported.</div> : problems.map((x) => (
+          <div key={x.id} className="px-4 py-2 flex items-center gap-3 flex-wrap text-sm" style={{ borderBottom: `1px solid ${C.kraft}`, opacity: x.fixedAt ? 0.55 : 1 }}>
+            <span className="flex-1 min-w-0" style={{ textDecoration: x.fixedAt ? "line-through" : "none" }}>{x.text}</span>
+            <span style={{ fontFamily: MONO, fontSize: 11, color: C.faint }}>{x.by} · {eqDay(localDay(x.at))}{x.fixedAt ? ` · fixed ${eqDay(localDay(x.fixedAt))}${x.fixedBy ? ` by ${x.fixedBy}` : ""}` : ""}</span>
+            {x.fixedAt
+              ? <Btn onClick={() => patch(x.id, { fixedAt: "", fixedBy: "" })}>Reopen</Btn>
+              : <Btn kind="moss" onClick={() => patch(x.id, { fixedAt: new Date().toISOString(), fixedBy: me || "" })}><Check size={13} /> Fixed</Btn>}
+          </div>
+        ))}
+      </div>
+
+      <div className="rounded-sm overflow-hidden mb-4" style={panel}>
+        {head(<CalendarDays size={15} />, "Service schedule", mode !== "rule" && <Btn onClick={() => setMode("rule")}><Plus size={13} /> Add</Btn>)}
+        {mode === "rule" && (
+          <div className="px-4 py-3 flex gap-2 flex-wrap items-center" style={{ borderBottom: `1px solid ${C.kraft}` }}>
+            <input autoFocus style={{ ...inputStyle, flex: 1, minWidth: 160 }} value={rule.what} onChange={(e) => setRule({ ...rule, what: e.target.value })} placeholder="Oil change, grease, registration" />
+            <span style={{ fontFamily: MONO, fontSize: 12 }}>every</span>
+            <input type="number" style={{ ...inputStyle, width: 90 }} value={rule.every} onChange={(e) => setRule({ ...rule, every: e.target.value })} />
+            <select style={{ ...inputStyle, width: "auto" }} value={rule.per} onChange={(e) => setRule({ ...rule, per: e.target.value })}>
+              {unit.meterUnit === "mi" && <option value="mi">miles</option>}
+              {unit.meterUnit === "hr" && <option value="hr">hours</option>}
+              <option value="months">months</option>
+            </select>
+            <Btn kind="primary" disabled={!rule.what.trim() || !(Number(rule.every) > 0)} onClick={() => {
+              add({ kind: "rule", unitId: unit.id, what: rule.what.trim(), every: Number(rule.every), per: rule.per, fromDate: localToday(), fromMeter: unit.meter === "" ? "" : unit.meter });
+              setRule({ ...rule, what: "", every: "" }); setMode(null);
+            }}>Save</Btn>
+            <Btn onClick={() => setMode(null)}>Cancel</Btn>
+          </div>
+        )}
+        {rules.length === 0 ? <div className="px-4 py-3 text-sm" style={{ color: C.faint }}>No schedule yet. Add things like oil every 5,000 miles or registration every 12 months.</div> : rules.map((r) => {
+          const st = eqRuleStatus(r, unit, of(unit, "service"));
+          return (
+            <div key={r.id} className="px-4 py-2 flex items-center gap-3 flex-wrap text-sm" style={{ borderBottom: `1px solid ${C.kraft}` }}>
+              <span className="flex-1 min-w-0"><b>{r.what}</b> <span style={{ color: C.faint }}>every {num(r.every)} {r.per === "months" ? "months" : EQ_METERS[r.per]}</span></span>
+              <EqChip tone={st.state === "due" ? "bad" : st.state === "soon" ? "warn" : "ok"}>{st.label}</EqChip>
+              <button title="Remove" onClick={() => window.confirm(`Stop tracking "${r.what}"?`) && remove(r.id)} style={{ color: C.faint }}><Trash2 size={14} /></button>
+            </div>
+          );
+        })}
+        {rules.length > 0 && <div className="px-4 py-1 text-xs" style={{ color: C.faint }}>When one is done, log it below and pick it under "Counts as scheduled" to restart the count.</div>}
+      </div>
+
+      <div className="rounded-sm overflow-hidden mb-8" style={panel}>
+        {head(<Wrench size={15} />, "Service log", mode !== "service" && <Btn kind="primary" onClick={() => setMode("service")}><Plus size={13} /> Log service</Btn>)}
+        {mode === "service" && <div className="px-4 pt-3"><EquipmentServiceForm unit={unit} rules={rules} me={me} onSave={(row) => saveService(row)} onCancel={() => setMode(null)} /></div>}
+        {services.length === 0 ? <div className="px-4 py-3 text-sm" style={{ color: C.faint }}>No service logged yet.</div> : services.map((x) => (
+          mode === x.id ? (
+            <div key={x.id} className="px-4 pt-3" style={{ borderBottom: `1px solid ${C.kraft}` }}>
+              <EquipmentServiceForm unit={unit} rules={rules} entry={x} me={me} onSave={(row) => saveService(row, x)} onCancel={() => setMode(null)} />
+            </div>
+          ) : (
+            <div key={x.id} className="px-4 py-3" style={{ borderBottom: `1px solid ${C.kraft}` }}>
+              <div className="flex items-baseline gap-3 flex-wrap">
+                <span className="sm:order-0" style={{ fontFamily: MONO, fontSize: 12, color: C.faint, minWidth: 92 }}>{eqDay(x.date)}</span>
+                {x.cost !== "" && x.cost != null && <span className="sm:order-2" style={{ fontFamily: MONO, fontWeight: 800 }}>{money(x.cost)}</span>}
+                <span className="flex-1 sm:hidden" />
+                <span className="basis-full sm:basis-0 sm:flex-1 min-w-0 sm:order-1" style={{ fontWeight: 700 }}>{x.what}</span>
+                <button onClick={() => setMode(x.id)} className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-sm sm:order-3" style={{ fontFamily: MONO, border: `1px solid ${C.kraftDark}` }}><Pencil size={12} /> Edit</button>
+                <button title="Delete" className="sm:order-4" onClick={() => window.confirm(`Delete "${x.what}" from ${eqDay(x.date)}?`) && remove(x.id)} style={{ color: C.faint }}><Trash2 size={14} /></button>
+              </div>
+              <div className="text-xs mt-1" style={{ fontFamily: MONO, color: C.faint }}>
+                {[x.doneBy && `by ${x.doneBy}`, unit.meterUnit && x.meter !== "" && x.meter != null && `at ${num(x.meter)} ${EQ_METERS[unit.meterUnit]}`, x.loggedBy && `logged by ${x.loggedBy}`].filter(Boolean).join(" · ")}
+              </div>
+              {x.note && <div className="text-sm mt-2" style={{ whiteSpace: "pre-wrap" }}>{x.note}</div>}
+              {(x.photos || []).length > 0 && (
+                <div className="flex flex-wrap gap-2 mt-2">
+                  {x.photos.map((ph, i) => (
+                    <button key={ph.id} onClick={() => setViewing({ photos: x.photos, i })} style={{ width: 64, height: 64 }}>
+                      <img src={photoSrc(ph)} alt="Receipt" className="w-full h-full object-cover rounded-sm" style={{ border: `1px solid ${C.kraftDark}` }} />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )
+        ))}
+      </div>
+      <div className="mb-8">
+        <button className="text-xs underline" style={{ color: C.faint, fontFamily: MONO }} onClick={() => { if (window.confirm(`Take ${unit.name} off the list? Its history is kept.`)) { patch(unit.id, { archived: true }); onBack(); } }}>
+          Take {unit.name} off the list
+        </button>
+      </div>
+      {viewing && <PhotoViewer photos={viewing.photos} index={viewing.i} onIndex={(i) => setViewing({ ...viewing, i })} onClose={() => setViewing(null)} />}
     </div>
   );
 }
@@ -13403,6 +13758,7 @@ export default function App() {
   const [tasks, _setTasks] = useState([]);
   const [runs, _setRuns] = useState([]);
   const [haul, _setHaul] = useState([]);
+  const [equipment, _setEquipment] = useState([]);
   const [invLog, _setInvLog] = useState([]);
   const [goals, setGoals] = useState({ boardsPerHour: 100 });
   // Office's records, loaded only so work order edits can carry up to them.
@@ -13430,7 +13786,7 @@ export default function App() {
   const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 });
 
   useEffect(() => {
-    latestRef.current = { customers, products, workOrders, sortLog, team, suppliers, purchaseOrders, units, shifts, invLog, schedule, tasks, runs, haul };
+    latestRef.current = { customers, products, workOrders, sortLog, team, suppliers, purchaseOrders, units, shifts, invLog, schedule, tasks, runs, haul, equipment };
   });
 
   const refreshHistoryCounts = () => setHistoryCounts({ undo: historyRef.current.length, redo: futureRef.current.length });
@@ -13471,6 +13827,7 @@ export default function App() {
     _setTasks(snap.tasks || []);
     _setRuns(snap.runs || []);
     _setHaul(snap.haul || []);
+    _setEquipment(snap.equipment || []);
     skipHistoryRef.current = false;
   };
 
@@ -13564,6 +13921,7 @@ export default function App() {
   const setTasks = (v) => { pushHistory(); _setTasks(v); };
   const setRuns = (v) => { pushHistory(); _setRuns(v); };
   const setHaul = (v) => { pushHistory(); _setHaul(v); };
+  const setEquipment = (v) => { pushHistory(); _setEquipment(v); };
 
   // Work order history (see describeWOChanges). Its own collection, and
   // deliberately not part of undo snapshots: undoing a change is itself
@@ -13721,6 +14079,7 @@ export default function App() {
     { key: KEY.tasks, set: _setTasks, get: () => tasks, arr: true },
     { key: KEY.runs, set: _setRuns, get: () => runs, arr: true },
     { key: KEY.haul, set: _setHaul, get: () => haul, arr: true },
+    { key: KEY.equipment, set: _setEquipment, get: () => equipment, arr: true },
     { key: KEY.quotes, set: setQuotes, get: () => quotes, arr: true },
     { key: KEY.salesOrders, set: setSalesOrders, get: () => salesOrders, arr: true },
     { key: KEY.goals, set: (d) => setGoals(d && !Array.isArray(d) ? d : { boardsPerHour: 100 }), get: () => goals, arr: false },
@@ -14012,6 +14371,7 @@ export default function App() {
   useEffect(() => { if (loaded) saveKey(KEY.tasks, tasks); }, [tasks, loaded]);
   useEffect(() => { if (loaded) saveKey(KEY.runs, runs); }, [runs, loaded]);
   useEffect(() => { if (loaded) saveKey(KEY.haul, haul); }, [haul, loaded]);
+  useEffect(() => { if (loaded) saveKey(KEY.equipment, equipment); }, [equipment, loaded]);
   useEffect(() => { if (loaded) saveKey(KEY.quotes, quotes); }, [quotes, loaded]);
   useEffect(() => { if (loaded) saveKey(KEY.salesOrders, salesOrders); }, [salesOrders, loaded]);
   useEffect(() => { if (loaded) saveKey(KEY.goals, goals); }, [goals, loaded]);
@@ -14213,7 +14573,7 @@ export default function App() {
      rather than a fixed home screen. Repeats collapse — bouncing between
      two tabs shouldn't build a stack you have to unwind press by press. */
   const tabStackRef = useRef([tab]);
-  const TAB_IDS = ["dashboard", "week", "work", "orders", "inventory", "contacts", "schedule", "time", "reports", "prices"];
+  const TAB_IDS = ["dashboard", "week", "work", "orders", "inventory", "contacts", "schedule", "time", "reports", "prices", "equipment"];
   const goTab = (next) => {
     if (!next || next === tab || !TAB_IDS.includes(next)) return;
     const stack = tabStackRef.current;
@@ -14393,6 +14753,7 @@ export default function App() {
     { id: "contacts", label: "Contacts", short: "People", icon: Users },
     { id: "schedule", label: "Schedule", short: "Sched", icon: CalendarDays },
     { id: "time", label: "Time", short: "Time", icon: Clock },
+    { id: "equipment", label: "Vehicles", short: "Fleet", icon: Wrench },
     { id: "reports", label: "Reports", short: "Rates", icon: Timer },
     { id: "prices", label: "Walk-in Prices", short: "Prices", icon: Tag },
   ];
@@ -14755,6 +15116,9 @@ export default function App() {
         )}
 
         {tab === "prices" && <WalkInPricesTab products={products} />}
+        {tab === "equipment" && (
+          <EquipmentTab rows={equipment} onChange={setEquipment} team={team} me={deviceUser} onAddTeamMember={addTeamMember} />
+        )}
 
         {tab === "inventory" && (
           <InventoryTab
