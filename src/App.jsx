@@ -1321,8 +1321,11 @@ function stepRate(sortLog, step) {
 // a shelf and get counted by the each in their own unit. Only packaging
 // shows up as a box for shipping.
 // Safety gear (glasses, masks, gloves) is counted like shop supplies but has
-// its own tab, so it's easy to see what the crew is running out of.
-const isShelfStock = (p) => p?.category === "packing" || p?.category === "supplies" || p?.category === "gear";
+// its own tab, so it's easy to see what the crew is running out of. Same for
+// saw blades (chop saw, resaw), and for one-time purchases: things bought
+// once for a job or a machine, like spacers for the gang rip.
+const SHELF_CATS = ["packing", "supplies", "gear", "blades", "onetime"];
+const isShelfStock = (p) => SHELF_CATS.includes(p?.category);
 const isReorderable = isShelfStock;
 
 /* Reorder button. An Amazon product link turns into an add-to-cart link, so
@@ -6199,6 +6202,8 @@ function InventoryDetail({ product, products, invLog, onChange, onBack, onDelete
             <option value="packing">Packaging</option>
             <option value="supplies">Shop supplies</option>
             <option value="gear">Safety gear</option>
+            <option value="blades">Saw blades</option>
+            <option value="onetime">One-time purchase</option>
             <option value="service">Service (not stocked)</option>
           </select>
         </Field>
@@ -6588,7 +6593,7 @@ function InventoryCountSheet({ products, group, onClose }) {
     const c = (p && p.category) || cat;
     const labels =
       c === "paint" ? ["Total gallons", "Total quarts", "Total units"]
-      : c === "packing" || c === "supplies" || c === "gear" ? [`Total ${(p && p.unitLabel) || "units"}`, "Total boxes", "Total units"]
+      : SHELF_CATS.includes(c) ? [`Total ${(p && p.unitLabel) || "units"}`, "Total boxes", "Total units"]
       : ["Total pallets", "Total units", "Total boards"];
     // A SKU counted in "units" would otherwise get two identical boxes.
     return [...new Set(labels)];
@@ -6613,7 +6618,7 @@ function InventoryCountSheet({ products, group, onClose }) {
       <div className="max-w-4xl mx-auto my-8 print-shell">
         <div className="flex flex-wrap justify-between items-center gap-2 mb-3 no-print">
           <div className="flex flex-wrap items-center gap-2">
-            {[["all", "All"], ["wood", "Wood"], ["milled", "Milled"], ["paint", "Paint"], ["packing", "Packaging"], ["supplies", "Supplies"], ["gear", "Gear"]].map(([id, label]) => (
+            {[["all", "All"], ["wood", "Wood"], ["milled", "Milled"], ["paint", "Paint"], ["packing", "Packaging"], ["supplies", "Supplies"], ["gear", "Gear"], ["blades", "Blades"], ["onetime", "One-time"]].map(([id, label]) => (
               <button
                 key={id} onClick={() => setCat(id)}
                 className="px-3 py-1.5 rounded-sm text-xs"
@@ -6767,7 +6772,7 @@ function InventoryCountEntry({ products, group, onCommit, onClose }) {
         </div>
 
         <div className="px-4 pt-3 flex flex-wrap gap-2">
-          {[["all", "All"], ["wood", "Wood"], ["milled", "Milled"], ["paint", "Paint"], ["packing", "Packaging"], ["supplies", "Supplies"], ["gear", "Gear"]].map(([id, label]) => (
+          {[["all", "All"], ["wood", "Wood"], ["milled", "Milled"], ["paint", "Paint"], ["packing", "Packaging"], ["supplies", "Supplies"], ["gear", "Gear"], ["blades", "Blades"], ["onetime", "One-time"]].map(([id, label]) => (
             <button
               key={id} onClick={() => setCat(id)}
               className="px-3 py-1.5 rounded-sm text-xs"
@@ -7061,7 +7066,7 @@ function InventoryTab({ products, onChange, invLog, activeId, setActiveId, workO
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-2 mb-3">
-        {[["all", "All"], ["wood", "Wood"], ["milled", "Milled"], ["paint", "Paint"], ["packing", "Packaging"], ["supplies", "Supplies"], ["gear", "Gear"], ["service", "Services"]].map(([id, label]) => (
+        {[["all", "All"], ["wood", "Wood"], ["milled", "Milled"], ["paint", "Paint"], ["packing", "Packaging"], ["supplies", "Supplies"], ["gear", "Gear"], ["blades", "Blades"], ["onetime", "One-time"], ["service", "Services"]].map(([id, label]) => (
           <button
             key={id} onClick={() => setGroup(id)}
             className="px-3 py-1.5 rounded-sm text-xs"
@@ -8398,7 +8403,7 @@ const skuSizeKey = (sku) => (/^(\d{3})/.exec(String(sku || "")) || [])[1] || nul
    listed. A family comes from the SKU itself: 185N/185P/185RAW share
    "185", S3S-545-NAT and S3S-545-BLK share "S3S-545", and the paint
    colors share "GS". A product can also name its family outright. */
-const FAMILY_GROUPS = [["wood", "Raw and sorted boards"], ["milled", "Milled"], ["paint", "Paint"], ["packing", "Packaging"], ["supplies", "Shop supplies"], ["gear", "Safety gear"], ["service", "Services"]];
+const FAMILY_GROUPS = [["wood", "Raw and sorted boards"], ["milled", "Milled"], ["paint", "Paint"], ["packing", "Packaging"], ["supplies", "Shop supplies"], ["gear", "Safety gear"], ["blades", "Saw blades"], ["onetime", "One-time purchases"], ["service", "Services"]];
 function familyKeyOf(p) {
   if (p.family) return `f:${p.family}`;
   const sku = String(p.sku || "").trim();
