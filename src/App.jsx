@@ -3412,6 +3412,41 @@ const sessionWallSec = (clock, now = Date.now()) => {
 const legacyManSec = (clock) => (sessionActive(clock) ? Number(clock.bankedManSec) || 0 : clockManSeconds(clock));
 const sessionJobsLabel = (clock) => [...new Set((clock?.jobs || []).map((j) => stepLabel(j.step)))].join(", ");
 
+// When a clock really started. New clocks keep startedAt for good.
+// Older ones only kept the stretch since the last Start or Resume, so if
+// one was never paused that is still the real start; if it was, the
+// start is worked back from the time on it and marked as a guess.
+const sessionStartedAt = (clock) => {
+  const at = Date.parse(clock?.startedAt || "");
+  if (Number.isFinite(at)) return { at, exact: true };
+  const since = Date.parse(clock?.runningSince || "");
+  if (!Number.isFinite(since)) return null;
+  const banked = Number(clock?.wallSec) || 0;
+  return banked ? { at: since - banked * 1000, exact: false } : { at: since, exact: true };
+};
+
+// Day and time, with the day only when it isn't today, so a clock left
+// running overnight reads as "Wed, Dec 10, 2:17 PM", not just "2:17 PM".
+const fmtClockDay = (ms) => {
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return "";
+  const time = d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  // Compared in local time: today() is the UTC date, which turns over at
+  // 4 PM here.
+  return localDay(d.toISOString()) === localDay(new Date().toISOString())
+    ? time
+    : `${d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}, ${time}`;
+};
+
+// A clock still going this long, or since an earlier day, was almost
+// certainly left running by someone who went home.
+const CLOCK_LEFT_ON_SEC = 10 * 3600;
+const sessionLeftOn = (clock, now = Date.now()) => {
+  if (!clock?.runningSince) return false;
+  const st = sessionStartedAt(clock);
+  return sessionWallSec(clock, now) >= CLOCK_LEFT_ON_SEC || (!!st && localDay(new Date(st.at).toISOString()) !== localDay(new Date(now).toISOString()));
+};
+
 // Several people can be on one order at once, each on their own step
 // (Loya sorting while Will chops), so an order carries a list of clocks.
 // Orders from before that kept one clock in `clock`; that one still
@@ -3443,36 +3478,67 @@ function useWorkSession({ target, kind, onSessionsChange, onStopAndLog, onEvent 
   const patchOne = (id, fn) => write(woSessions(target).map((x) => (x.id === id ? fn(x) : x)));
   const what = (x) => `${sessionJobsLabel(x)}${x.crew?.length ? `, ${x.crew.join(" + ")}` : ""}`;
 
+  // A straight run of several steps shares one clock, so the time is
+  // split evenly across them. Each count form shows its share and can be
+  // fixed. Every batch it logs carries the clock's real start and stop,
+  // so the hours can be checked against actual times later.
+  const stopWith = (x, wasFixed) => {
+    const crew = Array.isArray(x.crew) ? x.crew : [];
+    const total = Math.round(sessionWallSec(x));
+    const per = Math.round(total / x.jobs.length);
+    const st = sessionStartedAt(x);
+    const span = {
+      clockStart: st ? new Date(st.at).toISOString() : "",
+      clockStartExact: !!st?.exact,
+      clockEnd: x.stoppedAt || (x.runningSince ? new Date().toISOString() : x.pausedAt || new Date().toISOString()),
+      ...(wasFixed || x.fixedAt ? { clockFixed: true, clockOriginalStart: x.originalStartedAt || "" } : {}),
+    };
+    const queue = x.jobs.map((j) => ({
+      ...j, crew, seconds: per, ...span,
+      workOrderId: kind === "wo" ? target.id : "",
+      runId: kind === "run" ? target.id : "", runNumber: kind === "run" ? target.number : "",
+      label: target.number,
+    }));
+    write(woSessions(target).filter((c) => c.id !== x.id));
+    if (!wasFixed) onEvent?.(`Stopped working after ${fmtDuration(total)} (${what(x)})`);
+    onStopAndLog(queue);
+  };
+
   const sessions = list.map((x) => {
     const crew = Array.isArray(x.crew) ? x.crew : [];
     const wallSec = sessionWallSec(x);
     return {
       id: x.id, clock: x, crew, wallSec, running: !!x.runningSince, headcount: Math.max(1, crew.length),
-      pause: () => patchOne(x.id, (c) => ({ ...c, wallSec: sessionWallSec(c), runningSince: "" })),
-      resume: () => patchOne(x.id, (c) => ({ ...c, runningSince: new Date().toISOString() })),
-      // Fix a clock someone forgot to start or stop. A running clock keeps
-      // running from the new time.
-      setTime: (secs) => {
-        const sec = Math.max(0, Math.round(Number(secs) || 0));
-        patchOne(x.id, (c) => ({ ...c, wallSec: sec, runningSince: c.runningSince ? new Date().toISOString() : "" }));
-        onEvent?.(`Changed the ${sessionJobsLabel(x)} clock from ${fmtDuration(wallSec)} to ${fmtDuration(sec)}`);
+      // pausedAt is only for showing when a paused clock stopped; the
+      // time itself is still wallSec plus the running stretch.
+      pause: () => patchOne(x.id, (c) => ({ ...c, wallSec: sessionWallSec(c), runningSince: "", pausedAt: new Date().toISOString() })),
+      resume: () => patchOne(x.id, (c) => ({ ...c, runningSince: new Date().toISOString(), pausedAt: "" })),
+      // Fix a clock someone forgot to stop (or started late) from the real
+      // times: started, stopped, and any break in between. The first start
+      // the clock had is kept as originalStartedAt so a fix can be checked
+      // later. With no stop time it keeps running from the new start.
+      fixTimes: ({ start, stop, breakSec = 0, andStop = false }) => {
+        const brk = Math.max(0, Math.round(Number(breakSec) || 0));
+        // A paused clock ends at its pause, a running one at this moment.
+        const end = andStop || !x.runningSince ? stop : Date.now();
+        const sec = Math.max(0, Math.round((end - start) / 1000) - brk);
+        const was = sessionStartedAt(x);
+        const fixed = {
+          ...x, startedAt: new Date(start).toISOString(),
+          originalStartedAt: x.originalStartedAt || (was ? new Date(was.at).toISOString() : ""),
+          fixedAt: new Date().toISOString(),
+        };
+        const changedStart = !was || Math.abs(was.at - start) >= 60000;
+        const startText = `started ${fmtClockDay(start)}${changedStart && was ? ` (clock said ${fmtClockDay(was.at)})` : ""}`;
+        if (andStop) {
+          onEvent?.(`Fixed the ${sessionJobsLabel(x)} clock${crew.length ? ` for ${crew.join(" + ")}` : ""}: ${startText}, stopped ${fmtClockDay(stop)}${brk ? `, ${Math.round(brk / 60)} min break` : ""}`);
+          stopWith({ ...fixed, wallSec: sec, runningSince: "", pausedAt: "", stoppedAt: new Date(stop).toISOString() }, true);
+        } else {
+          patchOne(x.id, () => ({ ...fixed, wallSec: sec, runningSince: x.runningSince ? new Date(end).toISOString() : "", pausedAt: x.runningSince ? "" : new Date(end).toISOString() }));
+          onEvent?.(`Fixed the ${sessionJobsLabel(x)} clock${crew.length ? ` for ${crew.join(" + ")}` : ""}: ${startText}${brk ? `, ${Math.round(brk / 60)} min break` : ""}, still ${x.runningSince ? "running" : "paused"}`);
+        }
       },
-      // A straight run of several steps shares one clock, so the time is
-      // split evenly across them. Each count form shows its share and can
-      // be fixed.
-      stop: () => {
-        const total = Math.round(sessionWallSec(x));
-        const per = Math.round(total / x.jobs.length);
-        const queue = x.jobs.map((j) => ({
-          ...j, crew, seconds: per,
-          workOrderId: kind === "wo" ? target.id : "",
-          runId: kind === "run" ? target.id : "", runNumber: kind === "run" ? target.number : "",
-          label: target.number,
-        }));
-        write(woSessions(target).filter((c) => c.id !== x.id));
-        onEvent?.(`Stopped working after ${fmtDuration(total)} (${what(x)})`);
-        onStopAndLog(queue);
-      },
+      stop: () => stopWith(x, false),
       cancel: () => {
         if (!window.confirm(`Throw away the ${sessionJobsLabel(x)} clock without logging it?`)) return;
         write(woSessions(target).filter((c) => c.id !== x.id));
@@ -3485,7 +3551,7 @@ function useWorkSession({ target, kind, onSessionsChange, onStopAndLog, onEvent 
     if (!queue.length) return;
     const names = queue[0].crew || [];
     write([...woSessions(target), {
-      id: uid(), runningSince: new Date().toISOString(), wallSec: 0, crew: names,
+      id: uid(), runningSince: new Date().toISOString(), startedAt: new Date().toISOString(), wallSec: 0, crew: names,
       jobs: queue.map((j) => ({ step: j.step, lineId: j.lineId || "", seedInboundId: j.seedInboundId || "", seedOutboundId: j.seedOutboundId || "" })),
     }]);
     onEvent?.(`Started working: ${[...new Set(queue.map((j) => stepLabel(j.step)))].join(", ")} (${names.join(" + ")})`);
@@ -3534,12 +3600,16 @@ function WorkSessionBar({ session, onStartClick, canStart = true }) {
   );
 }
 
-// One clock in the Work panel: the big time, who and what, and its
-// controls, including fixing the time when someone forgot to start or stop.
+// One clock in the Work panel: the big time, who and what, when it
+// really started, and its controls, including fixing the times when
+// someone forgot to stop it before going home.
 function SessionCard({ x }) {
   const [editing, setEditing] = useState(false);
+  const st = sessionStartedAt(x.clock);
+  const leftOn = sessionLeftOn(x.clock);
+  const pausedAt = Date.parse(x.clock.pausedAt || "");
   return (
-    <div className="rounded-sm p-3 mb-2" style={{ background: C.paper, border: `1px solid ${C.kraft}` }}>
+    <div className="rounded-sm p-3 mb-2" style={{ background: C.paper, border: `1px solid ${leftOn ? C.redwood : C.kraft}` }}>
       <div style={{ fontFamily: MONO, fontSize: 30, fontWeight: 800, lineHeight: 1, color: x.running ? C.moss : C.gold }}>
         {fmtDuration(x.wallSec)}
       </div>
@@ -3547,23 +3617,92 @@ function SessionCard({ x }) {
         {sessionJobsLabel(x.clock)} · {x.crew.join(" + ") || "crew not set"}
       </div>
       <div style={{ fontFamily: MONO, fontSize: 11, color: C.faint }}>
-        {x.running ? "running" : "paused"} · {x.headcount} on it
+        {st ? `started ${st.exact ? "" : "about "}${fmtClockDay(st.at)}` : "start time not recorded"}
+        {!x.running && Number.isFinite(pausedAt) ? ` · paused ${fmtClockDay(pausedAt)}` : ""}
+        {` · ${x.running ? "running" : "paused"} · ${x.headcount} on it`}
       </div>
-      {editing ? (
-        <div className="mt-3">
-          <div className="text-xs mb-1" style={{ color: C.faint }}>How long has this been going?</div>
-          <TimeEdit seconds={x.wallSec} onSave={(sec) => { x.setTime(sec); setEditing(false); }} onCancel={() => setEditing(false)} />
+      {leftOn && !editing && (
+        <div className="mt-2 text-xs px-2 py-1.5 rounded-sm" style={{ background: C.redwood, color: "#fff" }}>
+          Still running{st ? ` since ${fmtClockDay(st.at)}` : ""}. If they forgot to stop it, tap Fix times and put in when they really stopped.
         </div>
+      )}
+      {editing ? (
+        <ClockFixForm x={x} onDone={() => setEditing(false)} />
       ) : (
         <div className="mt-3 flex flex-wrap gap-2">
           {x.running
             ? <Btn onClick={x.pause}><Pause size={13} /> Pause</Btn>
             : <Btn kind="moss" onClick={x.resume}><Play size={13} /> Resume</Btn>}
           <Btn kind="primary" onClick={x.stop}><Square size={13} /> Stop and log</Btn>
-          <Btn onClick={() => setEditing(true)}><Clock size={13} /> Edit time</Btn>
+          <Btn kind={leftOn ? "primary" : undefined} onClick={() => setEditing(true)}><Clock size={13} /> Fix times</Btn>
           <Btn onClick={x.cancel}><X size={13} /> Cancel</Btn>
         </div>
       )}
+    </div>
+  );
+}
+
+// Fix a clock from real times instead of a guessed total: when they
+// started, when they stopped, and any break. It opens on what the clock
+// recorded, so you can see the actual start before changing anything.
+function ClockFixForm({ x, onDone }) {
+  const [now0] = useState(() => Date.now());
+  const st = sessionStartedAt(x.clock);
+  const pausedAt = Date.parse(x.clock.pausedAt || "");
+  const startMs = st ? st.at : now0 - x.wallSec * 1000;
+  const stopMs = x.running ? now0 : Number.isFinite(pausedAt) ? pausedAt : now0;
+  const [start, setStart] = useState(() => toLocalInput(new Date(startMs).toISOString()));
+  const [stop, setStop] = useState(() => toLocalInput(new Date(stopMs).toISOString()));
+  // Whatever wasn't on the clock between start and stop was a pause.
+  const [brk, setBrk] = useState(() => String(Math.max(0, Math.round(((stopMs - startMs) / 1000 - x.wallSec) / 60))));
+
+  const s = Date.parse(fromLocalInput(start) || "");
+  const e = Date.parse(fromLocalInput(stop) || "");
+  const brkSec = Math.max(0, Number(brk) || 0) * 60;
+  const worked = Number.isFinite(s) && Number.isFinite(e) ? (e - s) / 1000 - brkSec : NaN;
+  const problem = !Number.isFinite(s) ? "Put in when they started."
+    : !Number.isFinite(e) ? "Put in when they stopped."
+    : e <= s ? "Stopped has to be after started."
+    : e > Date.now() + 60000 ? "Stopped can't be later than now."
+    : worked < 0 ? "The break is longer than the shift."
+    : "";
+
+  return (
+    <div className="mt-3 pt-3" style={{ borderTop: `1px solid ${C.kraft}` }}>
+      <div className="text-xs mb-2" style={{ color: C.faint }}>
+        The clock says it started {st ? `${st.exact ? "" : "about "}${fmtClockDay(st.at)}` : "at a time it didn't record"}
+        {x.clock.originalStartedAt && x.clock.originalStartedAt !== x.clock.startedAt ? ` (fixed by hand; first started ${fmtClockDay(Date.parse(x.clock.originalStartedAt))})` : ""}.
+        {x.running ? " Stopped is filled in as right now." : ""}
+      </div>
+      <div className="grid gap-2" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))" }}>
+        <Field label="Started">
+          <input type="datetime-local" style={inputStyle} value={start} onChange={(ev) => setStart(ev.target.value)} />
+        </Field>
+        <Field label="Stopped">
+          <input type="datetime-local" style={inputStyle} value={stop} onChange={(ev) => setStop(ev.target.value)} />
+        </Field>
+        <Field label="Break (minutes)">
+          <input type="number" min="0" style={inputStyle} value={brk} onChange={(ev) => setBrk(ev.target.value)} />
+        </Field>
+      </div>
+      <div className="mt-2 text-sm" style={{ fontFamily: MONO, fontWeight: 700, color: problem ? C.redwood : C.ink }}>
+        {problem || `${fmtDuration(worked)} worked${x.headcount > 1 ? ` each, ${x.headcount} on it` : ""}`}
+      </div>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <Btn kind="primary" disabled={!!problem} onClick={() => { if (problem) return; x.fixTimes({ start: s, stop: e, breakSec: brkSec, andStop: true }); onDone(); }}>
+          <Square size={13} /> Stop at this time and log
+        </Btn>
+        {x.running ? (
+          <Btn disabled={!Number.isFinite(s) || s > Date.now()} onClick={() => { if (!Number.isFinite(s) || s > Date.now()) return; x.fixTimes({ start: s, stop: Date.now(), breakSec: brkSec }); onDone(); }}>
+            <Check size={13} /> Fix start, keep running
+          </Btn>
+        ) : (
+          <Btn disabled={!!problem} onClick={() => { if (problem) return; x.fixTimes({ start: s, stop: e, breakSec: brkSec }); onDone(); }}>
+            <Check size={13} /> Save, keep paused
+          </Btn>
+        )}
+        <Btn onClick={onDone}>Cancel</Btn>
+      </div>
     </div>
   );
 }
@@ -3675,11 +3814,17 @@ function ClockBadge({ wo }) {
     return () => clearInterval(t);
   }, [running]);
   if (!list.length) return null;
-  return list.map((c) => (
-    <div key={c.id} className="mt-1" style={{ fontFamily: MONO, fontSize: 10.5, fontWeight: 700, color: c.runningSince ? C.moss : C.gold }}>
-      {c.runningSince ? "● " : "❚❚ "}{fmtDuration(sessionWallSec(c)).slice(0, 5)} · {sessionJobsLabel(c)}{c.crew?.length ? ` · ${c.crew.join(" + ")}` : ""}
-    </div>
-  ));
+  return list.map((c) => {
+    const st = sessionStartedAt(c);
+    // Red when it looks left on overnight, so it gets noticed on the board.
+    const leftOn = sessionLeftOn(c);
+    return (
+      <div key={c.id} className="mt-1" style={{ fontFamily: MONO, fontSize: 10.5, fontWeight: 700, color: leftOn ? C.redwood : c.runningSince ? C.moss : C.gold }}>
+        {c.runningSince ? "● " : "❚❚ "}{fmtDuration(sessionWallSec(c)).slice(0, 5)} · {sessionJobsLabel(c)}{c.crew?.length ? ` · ${c.crew.join(" + ")}` : ""}
+        {st ? ` · since ${fmtClockDay(st.at)}` : ""}{leftOn ? " · left on?" : ""}
+      </div>
+    );
+  });
 }
 
 /* How long a work order has been open, and how long until it has to ship.
@@ -3959,6 +4104,29 @@ function foldHistory(list, entries) {
 
 const historyText = (h) => (h.from !== undefined ? `${h.label}: ${h.from || "blank"} → ${h.to || "blank"}` : h.label);
 
+// The real start and stop of the work clock a batch came from, carried
+// onto the batch so its hours can be checked against actual times later.
+const clockSpanOf = (job) => (job?.clockStart || job?.clockEnd ? {
+  clockStart: job.clockStart || "", clockStartExact: !!job.clockStartExact, clockEnd: job.clockEnd || "",
+  ...(job.clockFixed ? { clockFixed: true, clockOriginalStart: job.clockOriginalStart || "" } : {}),
+  // A clock fixed after the fact (left on overnight) logs on the day the
+  // work happened, not the day someone noticed and stopped it.
+  ...(job.clockFixed && job.clockStart ? { date: localDay(job.clockStart) } : {}),
+} : {});
+
+// "On the clock 2:17 PM to 4:30 PM", with the day when the stop fell on
+// a later day, and a note when someone fixed the times by hand.
+function clockSpanText(e) {
+  const a = Date.parse(e?.clockStart || ""), b = Date.parse(e?.clockEnd || "");
+  if (!Number.isFinite(a) && !Number.isFinite(b)) return "";
+  const t = (ms) => new Date(ms).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  const d = (ms) => new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  const sameDay = Number.isFinite(a) && Number.isFinite(b) && localDay(new Date(a).toISOString()) === localDay(new Date(b).toISOString());
+  const from = Number.isFinite(a) ? `${e.clockStartExact ? "" : "about "}${t(a)}` : "?";
+  const to = Number.isFinite(b) ? (sameDay ? t(b) : `${d(b)} ${t(b)}`) : "?";
+  return `on the clock ${from} to ${to}${e.clockFixed ? " (fixed by hand)" : ""}`;
+}
+
 function workLogText(e) {
   const step = PROCESS_STEPS.find((s) => s.id === (e.step || "sorting"))?.label || e.step;
   const secs = Number(e.seconds) || 0;
@@ -3968,6 +4136,7 @@ function workLogText(e) {
     e.timeOnly ? "time only" : e.batchLabel && e.batchLabel !== step ? e.batchLabel : "",
     secs ? `${Math.floor(secs / 3600)}h ${Math.floor((secs % 3600) / 60)}m` : "",
     boards ? `${num(boards)} boards in` : "",
+    clockSpanText(e),
   ].filter(Boolean).join(" · ");
 }
 
@@ -11826,8 +11995,12 @@ function ScheduleTab({ schedule, onChange, team, workOrders, me, onOpenWO }) {
 }
 
 function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAddTeamMember, runGrouped, haul, onHaulChange }) {
+  // Shifts are grouped by local day, so "today" here has to be the local
+  // date too. today() is the UTC date, which turned over at 4 PM and sent
+  // evening timesheets to tomorrow's empty page.
+  const localToday = () => localDay(new Date().toISOString());
   const [view, setView] = useState("clock");
-  const [day, setDay] = useState(today());
+  const [day, setDay] = useState(localToday());
   const [editingId, setEditingId] = useState(null);
 
   const openShifts = shifts.filter((s) => !s.clockOut);
@@ -11862,8 +12035,12 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
     }));
   };
 
+  // The first edit keeps the times the clock recorded, so a fix can
+  // always be checked against what really got punched.
   const updateShift = (id, patch) =>
-    onChange(shifts.map((s) => (s.id === id ? { ...s, ...patch, edited: true } : s)));
+    onChange(shifts.map((s) => (s.id === id
+      ? { ...s, ...patch, edited: true, original: s.original || (s.manual ? null : { clockIn: s.clockIn, clockOut: s.clockOut }) }
+      : s)));
   const removeShift = (id) => onChange(shifts.filter((s) => s.id !== id));
   const addManual = (person, forDay) => {
     const start = new Date(`${forDay}T08:00:00`);
@@ -11879,7 +12056,7 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
   /* ---- Clock view: the crew-facing screen ---- */
   const ClockView = () => {
     const mineToday = shifts
-      .filter((s) => s.person === whoWorking && s.clockIn && localDay(s.clockIn) === today())
+      .filter((s) => s.person === whoWorking && s.clockIn && localDay(s.clockIn) === localToday())
       .sort((a, b) => new Date(b.clockIn) - new Date(a.clockIn));
     const todaySec = mineToday.reduce((sum, s) => sum + shiftSeconds(s, now), 0);
     const onBreakNow = mineOpen && isOnBreak(mineOpen);
@@ -11956,7 +12133,7 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
                     <div>
                       <div style={{ fontWeight: 700 }}>{s.person}</div>
                       <div style={{ fontFamily: MONO, fontSize: 11, color: br ? C.gold : C.faint }}>
-                        {br ? "on break · " : ""}in at {fmtClock(s.clockIn)}
+                        {br ? "on break · " : ""}in at {fmtClockDay(Date.parse(s.clockIn))}
                       </div>
                     </div>
                     <div style={{ fontFamily: MONO, fontWeight: 800, color: br ? C.gold : C.moss }}>{fmtDuration(shiftSeconds(s, now))}</div>
@@ -11994,15 +12171,31 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
       .sort((a, b) => new Date(a.clockIn) - new Date(b.clockIn));
     const people = [...new Set(dayShifts.map((s) => s.person))];
     const dayTotal = dayShifts.reduce((sum, s) => sum + shiftSeconds(s, now), 0);
+    // Someone who forgot to clock out yesterday only shows on yesterday's
+    // page, so open shifts from other days are called out here.
+    const openElsewhere = openShifts.filter((s) => s.clockIn && localDay(s.clockIn) !== day);
 
     return (
       <div>
+        {openElsewhere.length > 0 && (
+          <div className="rounded-sm p-3 mb-4" style={{ background: C.paper, border: `1px solid ${C.redwood}` }}>
+            <div style={{ fontWeight: 800, fontSize: 14, marginBottom: 6 }}>Still clocked in from another day</div>
+            {openElsewhere.map((s) => (
+              <div key={s.id} className="flex items-center justify-between gap-2 py-1 flex-wrap">
+                <span className="text-sm">
+                  <b>{s.person}</b> <span style={{ fontFamily: MONO, color: C.faint }}>in at {fmtClockDay(Date.parse(s.clockIn))} · {fmtDuration(shiftSeconds(s, now))}</span>
+                </span>
+                <Btn onClick={() => { setDay(localDay(s.clockIn)); setEditingId(s.id); }}><Pencil size={12} /> Fix</Btn>
+              </div>
+            ))}
+          </div>
+        )}
         <div className="flex flex-wrap items-end gap-2 mb-4">
           <Field label="Day" w={170}>
             <input type="date" style={inputStyle} value={day} onChange={(e) => setDay(e.target.value)} />
           </Field>
           <Btn onClick={() => setDay(addDays(day, -1))}>← Prev</Btn>
-          <Btn onClick={() => setDay(today())}>Today</Btn>
+          <Btn onClick={() => setDay(localToday())}>Today</Btn>
           <Btn onClick={() => setDay(addDays(day, 1))}>Next →</Btn>
         </div>
 
@@ -12046,7 +12239,7 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
                         <div style={{ fontFamily: MONO, fontSize: 13 }}>
                           {fmtClock(s.clockIn)} – {s.clockOut ? fmtClock(s.clockOut) : <span style={{ color: C.moss }}>on the clock</span>}
                           {brSec > 0 && <span style={{ color: C.faint }}> · {fmtDuration(brSec)} break</span>}
-                          {s.edited && <span style={{ color: C.faint }}> · edited</span>}
+                          {s.edited && <span style={{ color: C.faint }}> · edited{s.original?.clockIn ? `, punched ${fmtClock(s.original.clockIn)} – ${s.original.clockOut ? fmtClock(s.original.clockOut) : "still in"}` : ""}</span>}
                         </div>
                         <div className="flex items-center gap-2">
                           <span style={{ fontFamily: MONO, fontWeight: 700 }}>{fmtDuration(shiftSeconds(s, now))}</span>
@@ -12160,7 +12353,7 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
             <input type="date" style={inputStyle} value={day} onChange={(e) => setDay(e.target.value)} />
           </Field>
           <Btn onClick={() => setDay(addDays(day, -7))}>← Prev week</Btn>
-          <Btn onClick={() => setDay(today())}>This week</Btn>
+          <Btn onClick={() => setDay(localToday())}>This week</Btn>
           <Btn onClick={() => setDay(addDays(day, 7))}>Next week →</Btn>
           <Btn onClick={copyPayroll}><ClipboardList size={13} /> Copy for payroll</Btn>
         </div>
@@ -12183,7 +12376,7 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
                 <tr style={{ background: C.kraft }}>
                   <th className="text-left px-3 py-2" style={{ fontFamily: MONO, fontSize: 11, color: C.faint, whiteSpace: "nowrap" }}>PERSON</th>
                   {days.map((d) => (
-                    <th key={d} className="px-2 py-2" style={{ fontFamily: MONO, fontSize: 11, color: d === today() ? C.ink : C.faint, whiteSpace: "nowrap" }}>
+                    <th key={d} className="px-2 py-2" style={{ fontFamily: MONO, fontSize: 11, color: d === localToday() ? C.ink : C.faint, whiteSpace: "nowrap" }}>
                       {dayLabel(d)}
                     </th>
                   ))}
@@ -12232,9 +12425,13 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
         ))}
       </div>
 
-      {view === "clock" && <ClockView />}
-      {view === "timesheet" && <TimesheetView />}
-      {view === "payroll" && <PayrollView />}
+      {/* Called, not mounted as <ClockView />: these are made fresh on
+          every render, so as components React rebuilt them each second
+          while anyone was on the clock, and a time being typed into the
+          timesheet lost its place mid-edit. They use no hooks. */}
+      {view === "clock" && ClockView()}
+      {view === "timesheet" && TimesheetView()}
+      {view === "payroll" && PayrollView()}
       {view === "haul" && (
         <TrucksDumpsView entries={haul} onChange={onHaulChange} team={team}
           whoWorking={whoWorking} setWhoWorking={setWhoWorking} onAddTeamMember={onAddTeamMember} />
@@ -13452,6 +13649,7 @@ export default function App() {
       workOrderId: logJob.workOrderId || "", workOrderNumber: wo?.number || "",
       seconds: Math.max(0, Math.round(Number(seconds) || 0)),
       startedAt: new Date().toISOString(),
+      ...clockSpanOf(logJob),
       ...(logJob.runId ? { runId: logJob.runId, runNumber: logJob.runNumber || "" } : {}),
     };
     setSortLog([entry, ...sortLog]);
@@ -14503,7 +14701,7 @@ export default function App() {
                 sortLog,
                 // A batch from a run is tagged with it, so its hours can be
                 // shared out to the orders in that run.
-                onLogSort: (entry) => setSortLog([logJob.runId ? { ...entry, runId: logJob.runId, runNumber: logJob.runNumber || "" } : entry, ...sortLog]),
+                onLogSort: (entry) => setSortLog([{ ...entry, ...clockSpanOf(logJob), ...(logJob.runId ? { runId: logJob.runId, runNumber: logJob.runNumber || "" } : {}) }, ...sortLog]),
                 onUpdateSort: updateSortEntry, onDeleteSort: deleteSortEntry,
                 team, whoWorking, setWhoWorking, onAddTeamMember: addTeamMember,
                 workOrders, onBatchLogged: advanceQueue,
