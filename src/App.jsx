@@ -3,6 +3,8 @@ import { createPortal } from "react-dom";
 import jsQR from "jsqr";
 import { jsPDF } from "jspdf";
 import { linePaintColor, linePaintNeed, paintStatus, paintNeeds, lowStock } from "./stock.js";
+import { DeliveryView } from "./DeliveryPage.jsx";
+import { PALLET_LBS, lbsPerSFFor, standardBoardsPerUnit, isDropShip, isOneTimeCustomer, isBlindShip, shipToLines, shipToName, validToken, newDeliveryToken, deliveryUrl, deliveryView, etaMessage } from "./delivery.js";
 import {
   Plus, Trash2, ChevronLeft, ChevronUp, ChevronDown, Users, Package, LayoutGrid, Scissors,
   Boxes, MapPin, AlertTriangle, Check, Clock, CircleDot, User, Copy,
@@ -5202,6 +5204,125 @@ function UnitTracker({ wo, products, me, onChange }) {
   );
 }
 
+/* ---------------- Driver page for an outbound load ----------------
+   The office makes a private link here and texts it to the driver. It
+   opens delivery.html on his phone: where it's going, who to call, what's
+   on the truck, a button to text the receiver his ETA, and photos and a
+   signature at the drop. What he records comes back onto this order
+   (wo.delivery) and shows here. See src/delivery.js. */
+const dClock = (iso) => new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+function deliveryStatus(wo) {
+  const d = wo.delivery || {};
+  if (d.deliveredAt) return `Delivered ${dClock(d.deliveredAt)}`;
+  if (d.textedAt) return d.eta ? `On the way, ETA ${dClock(d.eta)}` : "On the way";
+  if (wo.driverLink?.active) return "Link sent";
+  return "";
+}
+
+function DriverPageModal({ wo, customer, products, me, onChange, onClose }) {
+  useBackLayer(true, onClose);
+  const link = wo.driverLink?.active ? wo.driverLink : null;
+  const dest = deliveryView(wo, customer, products, {}, null).to;
+  const [contact, setContact] = useState(link?.contact?.name ?? dest.contact ?? "");
+  const [phone, setPhone] = useState(link?.contact?.phone ?? dest.phone ?? "");
+  const [note, setNote] = useState(link?.note || "");
+  const [driverPhone, setDriverPhone] = useState(link?.driverPhone || "");
+  const [copied, setCopied] = useState(false);
+  const [preview, setPreview] = useState(false);
+  const url = link ? deliveryUrl(window.location.origin, link.token) : "";
+  const d = wo.delivery || {};
+
+  const details = { contact: { name: contact.trim(), phone: phone.trim() }, note: note.trim(), driverPhone: driverPhone.trim() };
+  const changed = link && JSON.stringify({ contact: link.contact || {}, note: link.note || "", driverPhone: link.driverPhone || "" }) !== JSON.stringify(details);
+  const make = () => onChange({ driverLink: { token: newDeliveryToken(), active: true, createdAt: new Date().toISOString(), by: me || "", ...details } });
+  const saveDetails = () => onChange({ driverLink: { ...link, ...details } });
+  const turnOff = () => { if (confirm("Turn off this driver link? It stops working on his phone. What he's recorded stays on the order.")) onChange({ driverLink: { ...wo.driverLink, active: false } }); };
+  const copy = async () => { try { await navigator.clipboard.writeText(url); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch { prompt("Copy this link:", url); } };
+  const textIt = () => {
+    const body = `Your delivery page for ${dest.company || "today's load"}: ${url}`;
+    const a = document.createElement("a");
+    a.href = `sms:${String(driverPhone).replace(/[^\d+]/g, "")}?&body=${encodeURIComponent(body)}`;
+    a.click();
+  };
+  const view = { ...deliveryView(wo, customer, products, {}, link || details) };
+
+  return (
+    <div className="fixed inset-0 z-50 overflow-auto p-4" style={{ background: "rgba(34,29,25,0.6)" }}>
+      <div className="rounded-sm p-5 w-full max-w-lg mx-auto my-8" style={{ background: C.panel }}>
+        <div className="flex items-center justify-between mb-4">
+          <div>
+            <div style={{ fontWeight: 800, fontSize: 16 }}>Driver page</div>
+            <div style={{ fontFamily: MONO, fontSize: 12, color: C.faint }}>{wo.number} · to {dest.company || "the customer"}</div>
+          </div>
+          <CloseBtn onClose={onClose} />
+        </div>
+
+        <div className="text-sm mb-4" style={{ color: C.faint }}>
+          A private page for the driver's phone: the address, who to call, what's on the truck, a button to text the receiver his ETA, and photos and a signature at the drop. No prices.
+        </div>
+
+        {!dest.full && (
+          <div className="text-sm mb-3 px-3 py-2 rounded-sm" style={{ background: "#F6E7D6", color: C.warn }}>
+            There's no delivery address on this order or its customer yet. Add one before sending the link.
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-2 mb-2">
+          <Field label="Receiving contact"><input style={inputStyle} value={contact} onChange={(e) => setContact(e.target.value)} placeholder="Who takes the load" /></Field>
+          <Field label="Their phone (gets the ETA text)"><input style={inputStyle} value={phone} onChange={(e) => setPhone(e.target.value)} inputMode="tel" /></Field>
+        </div>
+        <Field label="Note for the driver">
+          <textarea style={{ ...inputStyle, minHeight: 60 }} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Gate code, forklift on site, call 30 min ahead..." />
+        </Field>
+        <div className="mt-2">
+          <Field label="Driver's phone (to text him the link)"><input style={inputStyle} value={driverPhone} onChange={(e) => setDriverPhone(e.target.value)} inputMode="tel" /></Field>
+        </div>
+
+        {!link ? (
+          <div className="mt-4"><Btn kind="primary" big onClick={make}><Truck size={16} /> Make the driver link</Btn></div>
+        ) : (
+          <div className="mt-4 space-y-2">
+            {changed && <Btn kind="primary" onClick={saveDetails}><Check size={14} /> Save changes to his page</Btn>}
+            <div className="flex gap-2 items-center">
+              <input readOnly style={{ ...inputStyle, fontFamily: MONO, fontSize: 12 }} value={url} onFocus={(e) => e.target.select()} />
+              <Btn onClick={copy}><Copy size={14} /> {copied ? "Copied" : "Copy"}</Btn>
+            </div>
+            <div className="flex gap-2 flex-wrap">
+              <Btn kind="primary" onClick={textIt}><Mail size={14} /> Text it to the driver</Btn>
+              <Btn onClick={() => setPreview(!preview)}><ExternalLink size={14} /> {preview ? "Hide preview" : "See his page"}</Btn>
+              <Btn onClick={turnOff}><X size={14} /> Turn off the link</Btn>
+            </div>
+          </div>
+        )}
+
+        {(d.textedAt || d.deliveredAt || (d.photos || []).length > 0 || d.sig) && (
+          <div className="mt-5 pt-4" style={{ borderTop: `1px solid ${C.kraft}` }}>
+            <div style={{ fontFamily: MONO, fontSize: 10, color: C.faint, letterSpacing: "0.08em", marginBottom: 6 }}>FROM THE DRIVER</div>
+            <div className="text-sm space-y-1">
+              {d.leftAt && <div>Left at {dClock(d.leftAt)}</div>}
+              {d.textedAt && <div>Texted the ETA at {dClock(d.textedAt)}{d.eta ? `: arriving about ${dClock(d.eta)}` : ""}</div>}
+              {d.deliveredAt && <div style={{ color: C.moss, fontWeight: 700 }}>Delivered at {dClock(d.deliveredAt)}{d.signer ? `, received by ${d.signer}` : ""}</div>}
+              {d.driverNote && <div>Driver's note: {d.driverNote}</div>}
+            </div>
+            {(d.photos || []).length > 0 && (
+              <div className="flex flex-wrap gap-2 mt-2">
+                {d.photos.map((p, i) => <a key={p.url} href={p.url} target="_blank" rel="noreferrer"><img src={p.url} alt={`Delivery photo ${i + 1}`} style={{ height: 72, width: 72, objectFit: "cover", borderRadius: 4 }} /></a>)}
+              </div>
+            )}
+            {d.sig && <img src={d.sig} alt="Receiver's signature" className="mt-2" style={{ height: 80, background: C.paper, border: `1px solid ${C.kraft}`, borderRadius: 4 }} />}
+          </div>
+        )}
+
+        {preview && link && (
+          <div className="mt-4" style={{ border: `1px solid ${C.kraftDark}`, borderRadius: 6, overflow: "hidden" }}>
+            <DeliveryView view={view} progress={d} preview />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function WorkOrderDetail({ me, onCreateProduct, wo, customers, products, goals, sortLog, history, onLog, updates, sender, onCustomerUpdate, onScheduleMe, onChange, onDelete, onBack, team, whoWorking, setWhoWorking, onAddTeamMember, onUpdateCustomerSpec, onStopAndLog, onUpdateSort, runs = [], workOrders = [] }) {
   const customer = customers.find((c) => c.id === wo.customerId);
   const update = (patch) => onChange({ ...wo, ...patch });
@@ -5211,6 +5332,7 @@ function WorkOrderDetail({ me, onCreateProduct, wo, customers, products, goals, 
   const [slipOpen, setSlipOpen] = useState(false);
   const [printLabels, setPrintLabels] = useState(null);
   const [startWorkOpen, setStartWorkOpen] = useState(false);
+  const [driverOpen, setDriverOpen] = useState(false);
   const session = useWorkSession({ target: wo, kind: "wo", onSessionsChange: (patch) => onChange({ ...wo, ...patch }), onStopAndLog, onEvent: onLog });
   const openRunsFor = (lineId) => runs.filter((r) => r.status !== "done" && (r.lines || []).some((rl) => rl.woId === wo.id && rl.lineId === lineId));
   const labelCount = printLabels?.length || 0;
@@ -5604,6 +5726,7 @@ function WorkOrderDetail({ me, onCreateProduct, wo, customers, products, goals, 
         <Btn kind="primary" onClick={() => setBolOpen(true)}><Printer size={14} /> Print Bill of Lading</Btn>
         <Btn kind="primary" onClick={() => setPalletModalOpen(true)}><Tag size={14} /> Print Pallet Labels</Btn>
         {isDropShip(wo) && <Btn kind="primary" onClick={() => setSlipOpen(true)}><FileText size={14} /> Print Packing Slip</Btn>}
+        <Btn kind="primary" onClick={() => setDriverOpen(true)}><Truck size={14} /> Driver page{deliveryStatus(wo) ? ` · ${deliveryStatus(wo)}` : ""}</Btn>
         {onScheduleMe && <Btn onClick={() => onScheduleMe(wo.id)}><CalendarDays size={14} /> Put me on this job</Btn>}
         {!tracksUnits(wo, products) && unitTargets(wo, products).length > 0 && (
           <Btn onClick={() => update({ trackUnits: true })}><Truck size={14} /> Track units</Btn>
@@ -5612,6 +5735,7 @@ function WorkOrderDetail({ me, onCreateProduct, wo, customers, products, goals, 
       </div>
       <WorkOrderHistory wo={wo} history={history} sortLog={sortLog} team={team} onAddTeamMember={onAddTeamMember} onUpdateSort={onUpdateSort} onLog={onLog} />
       {woPrintOpen && <WorkOrderPrintView wo={wo} customer={customer} products={products} onClose={() => setWoPrintOpen(false)} />}
+      {driverOpen && <DriverPageModal wo={wo} customer={customer} products={products} me={me} onChange={update} onClose={() => setDriverOpen(false)} />}
       {slipOpen && <PackingSlipPrintView wo={wo} customer={customer} products={products} onClose={() => setSlipOpen(false)} />}
       {bolOpen && <BOLModal wo={wo} customer={customer} products={products} onSave={(bol) => update({ bol: { ...(wo.bol || {}), ...bol } })} onClose={() => setBolOpen(false)} />}
       {palletModalOpen && (
@@ -7585,20 +7709,6 @@ const SHIPPER = {
   address: "15775 Celestial Valley Road",
   cityStateZip: "North San Juan, CA 95960",
 };
-// Shipping weight per square foot from the board's thickness. Dry
-// reclaimed redwood runs about 28 lb a cubic foot, which is 2.33 lb per SF
-// per inch of real thickness. A "1" in the catalog is nominal 1x, really
-// 3/4", so 1.75 lb/SF; 5/16" thin S3S about 0.73; 9/16" slat lap 1.31.
-// Checked against our own boxes: 10 boards of 1x8x5 (25 SF) ship at 48 lb,
-// a box of slat lap (25 SF) at 31 lb. A product can override with lbsPerSF.
-const PALLET_LBS = 40;
-function lbsPerSFFor(p) {
-  if (Number(p?.lbsPerSF) > 0) return Number(p.lbsPerSF);
-  const t = Number(p?.thickness);
-  if (!(t > 0)) return 1.75;
-  const actual = t >= 1 ? t - 0.25 : t;
-  return Math.round(actual * 2.33 * 100) / 100;
-}
 
 // Default boxes. A product says which box it packs into (boxProductId, a
 // packing SKU) and how many boards a box holds; the box says its outside
@@ -7659,28 +7769,7 @@ function defaultParcelsFor(wo, products) {
    same orders. */
 
 const EMPTY_SHIP_TO = { name: "", company: "", address: "", address2: "", city: "", state: "", zip: "", country: "", phone: "" };
-// "dropShip" on a record now just means it has its own ship-to address
-// (the field name stays so old orders and GNWS Office keep working). Most
-// of those aren't drop ships at all: a website, Etsy or walk-in buyer
-// gets our name on the box. Blind shipping, where the paperwork shows the
-// distributor instead of us, is the separate blindShip choice. Orders
-// from before Oct 28 never set it and were all distributor drop ships,
-// so a missing blindShip still means blind, except for the one-time
-// customer buckets, which never ship blind.
-const isDropShip = (rec) => !!rec?.dropShip;
-const isOneTimeCustomer = (c) => /^(shopify|etsy) customer$|^walk[\s-]?in/i.test(String(c?.company || "").trim());
-const isBlindShip = (rec, customer) => isDropShip(rec) && rec.blindShip !== false && !isOneTimeCustomer(customer);
 
-// The address the way a label reads it. Country only when it isn't the
-// US, same as customer addresses everywhere else.
-function shipToLines(s) {
-  if (!s) return [];
-  const country = s.country && !/^(us|usa|united states)$/i.test(s.country.trim()) ? s.country : "";
-  // "City, ST 12345", the way it goes on a mailing label.
-  const cityLine = [s.city, [s.state, s.zip].filter(Boolean).join(" ")].filter(Boolean).join(", ");
-  return [s.name, s.company, s.address, s.address2, cityLine, country].filter(Boolean);
-}
-const shipToName = (s) => s?.company || s?.name || "";
 
 function DropShipPanel({ record, customer, onChange, disabled }) {
   const on = isDropShip(record);
@@ -8624,12 +8713,6 @@ function boardsPerPalletFor(products, sku) {
 // Company standard when a SKU doesn't say (Ero, Oct 29): a unit of 1x8 is
 // 300 boards and a unit of 1x6 is 400, whatever the length. One-off units
 // (a special order) just get their count typed on the line.
-function standardBoardsPerUnit(p) {
-  const w = Number(p?.widthIn) || Number((/^1(\d{1,2})\d$/.exec(String(p?.sku || "").replace(/[^0-9]/g, "").slice(0, 3)) || [])[1]) || 0;
-  if (Math.round(w) === 8) return 300;
-  if (Math.round(w) === 6) return 400;
-  return 0;
-}
 
 function vendorPriceFor(supplier, sku, painted) {
   const pricing = supplier?.pricing || {};

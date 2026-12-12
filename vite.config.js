@@ -4,6 +4,8 @@ import tailwindcss from '@tailwindcss/vite'
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  // Two pages: the app, and the driver's delivery page his private link opens.
+  build: { rollupOptions: { input: { main: "index.html", delivery: "delivery.html" } } },
   define: {
     // Stamped in at build time and shown in Settings. Phones hold on to an
     // old copy of the app for a long time, and without this "has this fix
