@@ -5220,27 +5220,52 @@ function deliveryStatus(wo) {
   return "";
 }
 
-function DriverPageModal({ wo, customer, products, me, onChange, onClose }) {
+// Drivers we've texted a link to before, kept in the shared settings
+// (goals.drivers) so their numbers live in the data, not in this code.
+const sameDriver = (a, b) => String(a?.phone || "").replace(/\D/g, "") === String(b?.phone || "").replace(/\D/g, "");
+
+function DriverPageModal({ wo, customer, products, me, drivers = [], onDriversChange, onChange, onClose }) {
   useBackLayer(true, onClose);
   const link = wo.driverLink?.active ? wo.driverLink : null;
   const dest = deliveryView(wo, customer, products, {}, null).to;
   const [contact, setContact] = useState(link?.contact?.name ?? dest.contact ?? "");
   const [phone, setPhone] = useState(link?.contact?.phone ?? dest.phone ?? "");
   const [note, setNote] = useState(link?.note || "");
-  const [driverPhone, setDriverPhone] = useState(link?.driverPhone || "");
+  // Which driver: one of the known ones by position, "new" to type one in, or "" for none yet.
+  const knownAt = link?.driverPhone ? drivers.findIndex((x) => sameDriver(x, { phone: link.driverPhone })) : -1;
+  const [driverPick, setDriverPick] = useState(knownAt >= 0 ? String(knownAt) : link?.driverPhone || !drivers.length ? "new" : "");
+  const [newName, setNewName] = useState(knownAt < 0 ? link?.driverName || "" : "");
+  const [newPhone, setNewPhone] = useState(knownAt < 0 ? link?.driverPhone || "" : "");
+  const picked = driverPick === "new" ? { name: newName.trim(), phone: newPhone.trim() } : drivers[Number(driverPick)] || { name: "", phone: "" };
+  const driverPhone = picked.phone || "";
+  // A driver typed in for the first time joins the list, so next time he's in the dropdown.
+  const rememberDriver = () => {
+    if (driverPick !== "new" || !picked.name || !picked.phone || !onDriversChange) return;
+    if (drivers.some((x) => sameDriver(x, picked))) return;
+    onDriversChange([...drivers, picked]);
+    setDriverPick(String(drivers.length));
+  };
+  const forgetDriver = () => {
+    const x = drivers[Number(driverPick)];
+    if (!x || !confirm(`Take ${x.name} off the list of drivers?`)) return;
+    onDriversChange(drivers.filter((_, i) => i !== Number(driverPick)));
+    setDriverPick("");
+  };
   const [copied, setCopied] = useState(false);
   const [preview, setPreview] = useState(false);
   const url = link ? deliveryUrl(window.location.origin, link.token) : "";
   const d = wo.delivery || {};
 
-  const details = { contact: { name: contact.trim(), phone: phone.trim() }, note: note.trim(), driverPhone: driverPhone.trim() };
-  const changed = link && JSON.stringify({ contact: link.contact || {}, note: link.note || "", driverPhone: link.driverPhone || "" }) !== JSON.stringify(details);
-  const make = () => onChange({ driverLink: { token: newDeliveryToken(), active: true, createdAt: new Date().toISOString(), by: me || "", ...details } });
-  const saveDetails = () => onChange({ driverLink: { ...link, ...details } });
+  const details = { contact: { name: contact.trim(), phone: phone.trim() }, note: note.trim(), driverName: picked.name || "", driverPhone };
+  const changed = link && JSON.stringify({ contact: link.contact || {}, note: link.note || "", driverName: link.driverName || "", driverPhone: link.driverPhone || "" }) !== JSON.stringify(details);
+  const make = () => { rememberDriver(); onChange({ driverLink: { token: newDeliveryToken(), active: true, createdAt: new Date().toISOString(), by: me || "", ...details } }); };
+  const saveDetails = () => { rememberDriver(); onChange({ driverLink: { ...link, ...details } }); };
   const turnOff = () => { if (confirm("Turn off this driver link? It stops working on his phone. What he's recorded stays on the order.")) onChange({ driverLink: { ...wo.driverLink, active: false } }); };
   const copy = async () => { try { await navigator.clipboard.writeText(url); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch { prompt("Copy this link:", url); } };
   const textIt = () => {
-    const body = `Your delivery page for ${dest.company || "today's load"}: ${url}`;
+    rememberDriver();
+    if (changed) saveDetails();
+    const body = `${picked.name ? `Hi ${picked.name.split(" ")[0]}, here's y` : "Y"}our delivery page for ${dest.company || "today's load"}: ${url}`;
     const a = document.createElement("a");
     a.href = `sms:${String(driverPhone).replace(/[^\d+]/g, "")}?&body=${encodeURIComponent(body)}`;
     a.click();
@@ -5276,11 +5301,28 @@ function DriverPageModal({ wo, customer, products, me, onChange, onClose }) {
           <textarea style={{ ...inputStyle, minHeight: 60 }} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Gate code, forklift on site, call 30 min ahead..." />
         </Field>
         <div className="mt-2">
-          <Field label="Driver's phone (to text him the link)"><input style={inputStyle} value={driverPhone} onChange={(e) => setDriverPhone(e.target.value)} inputMode="tel" /></Field>
+          <Field label="Driver (gets the link by text)">
+            <select style={inputStyle} value={driverPick} onChange={(e) => setDriverPick(e.target.value)}>
+              <option value="">Pick a driver</option>
+              {drivers.map((x, i) => <option key={i} value={String(i)}>{x.name}{x.phone ? ` · ${x.phone}` : ""}</option>)}
+              <option value="new">New driver...</option>
+            </select>
+          </Field>
+          {driverPick === "new" && (
+            <div className="grid grid-cols-2 gap-2 mt-2">
+              <Field label="Name"><input style={inputStyle} value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Driver's name" /></Field>
+              <Field label="Phone"><input style={inputStyle} value={newPhone} onChange={(e) => setNewPhone(e.target.value)} inputMode="tel" /></Field>
+            </div>
+          )}
+          {driverPick === "new" && newName.trim() && newPhone.trim() && <div className="text-xs mt-1" style={{ color: C.faint }}>He'll be added to the list for next time.</div>}
+          {driverPick !== "" && driverPick !== "new" && <button className="text-xs underline mt-1" style={{ color: C.faint }} onClick={forgetDriver}>Take him off the list</button>}
         </div>
 
         {!link ? (
-          <div className="mt-4"><Btn kind="primary" big onClick={make}><Truck size={16} /> Make the driver link</Btn></div>
+          <div className="mt-4 flex gap-2 flex-wrap">
+            <Btn kind="primary" big onClick={make}><Truck size={16} /> Make the driver link</Btn>
+            <Btn big onClick={() => setPreview(!preview)}><ExternalLink size={14} /> {preview ? "Hide preview" : "Preview his page"}</Btn>
+          </div>
         ) : (
           <div className="mt-4 space-y-2">
             {changed && <Btn kind="primary" onClick={saveDetails}><Check size={14} /> Save changes to his page</Btn>}
@@ -5289,8 +5331,8 @@ function DriverPageModal({ wo, customer, products, me, onChange, onClose }) {
               <Btn onClick={copy}><Copy size={14} /> {copied ? "Copied" : "Copy"}</Btn>
             </div>
             <div className="flex gap-2 flex-wrap">
-              <Btn kind="primary" onClick={textIt}><Mail size={14} /> Text it to the driver</Btn>
-              <Btn onClick={() => setPreview(!preview)}><ExternalLink size={14} /> {preview ? "Hide preview" : "See his page"}</Btn>
+              <Btn kind="primary" onClick={textIt} disabled={!driverPhone} title={driverPhone ? "" : "Pick a driver first"}><Mail size={14} /> Text it to {picked.name ? picked.name.split(" ")[0] : "the driver"}</Btn>
+              <Btn onClick={() => setPreview(!preview)}><ExternalLink size={14} /> {preview ? "Hide preview" : "Preview his page"}</Btn>
               <Btn onClick={turnOff}><X size={14} /> Turn off the link</Btn>
             </div>
           </div>
@@ -5314,7 +5356,7 @@ function DriverPageModal({ wo, customer, products, me, onChange, onClose }) {
           </div>
         )}
 
-        {preview && link && (
+        {preview && (
           <div className="mt-4" style={{ border: `1px solid ${C.kraftDark}`, borderRadius: 6, overflow: "hidden" }}>
             <DeliveryView view={view} progress={d} preview />
           </div>
@@ -5324,7 +5366,7 @@ function DriverPageModal({ wo, customer, products, me, onChange, onClose }) {
   );
 }
 
-function WorkOrderDetail({ me, onCreateProduct, wo, customers, products, goals, sortLog, history, onLog, updates, sender, onCustomerUpdate, onScheduleMe, onChange, onDelete, onBack, team, whoWorking, setWhoWorking, onAddTeamMember, onUpdateCustomerSpec, onStopAndLog, onUpdateSort, runs = [], workOrders = [] }) {
+function WorkOrderDetail({ me, onCreateProduct, wo, customers, products, goals, onGoalsChange, sortLog, history, onLog, updates, sender, onCustomerUpdate, onScheduleMe, onChange, onDelete, onBack, team, whoWorking, setWhoWorking, onAddTeamMember, onUpdateCustomerSpec, onStopAndLog, onUpdateSort, runs = [], workOrders = [] }) {
   const customer = customers.find((c) => c.id === wo.customerId);
   const update = (patch) => onChange({ ...wo, ...patch });
   const [bolOpen, setBolOpen] = useState(false);
@@ -5736,7 +5778,7 @@ function WorkOrderDetail({ me, onCreateProduct, wo, customers, products, goals, 
       </div>
       <WorkOrderHistory wo={wo} history={history} sortLog={sortLog} team={team} onAddTeamMember={onAddTeamMember} onUpdateSort={onUpdateSort} onLog={onLog} />
       {woPrintOpen && <WorkOrderPrintView wo={wo} customer={customer} products={products} onClose={() => setWoPrintOpen(false)} />}
-      {driverOpen && <DriverPageModal wo={wo} customer={customer} products={products} me={me} onChange={update} onClose={() => setDriverOpen(false)} />}
+      {driverOpen && <DriverPageModal wo={wo} customer={customer} products={products} me={me} drivers={goals?.drivers || []} onDriversChange={onGoalsChange ? (list) => onGoalsChange((g) => ({ ...g, drivers: list })) : null} onChange={update} onClose={() => setDriverOpen(false)} />}
       {slipOpen && <PackingSlipPrintView wo={wo} customer={customer} products={products} onClose={() => setSlipOpen(false)} />}
       {bolOpen && <BOLModal wo={wo} customer={customer} products={products} onSave={(bol) => update({ bol: { ...(wo.bol || {}), ...bol } })} onClose={() => setBolOpen(false)} />}
       {palletModalOpen && (
@@ -15250,7 +15292,7 @@ export default function App() {
         {tab === "orders" && ordersSubTab === "workorders" && (
           activeWO ? (
             <WorkOrderDetail me={deviceUser}
-              wo={activeWO} customers={customers} products={products} goals={goals} sortLog={sortLog}
+              wo={activeWO} customers={customers} products={products} goals={goals} onGoalsChange={setGoals} sortLog={sortLog}
               onCreateProduct={(np) => setProductsLogged([...products, np], { by: whoWorking })}
               history={woHistory} onLog={(label) => logWOEvent(activeWO.id, label)}
               updates={allCustomerUpdates.filter((u) => u.wo.id === activeWO.id && u.handled?.how !== "skipped")} sender={deviceUser} onCustomerUpdate={handleCustomerUpdate}
