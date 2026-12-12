@@ -49,6 +49,13 @@ window.storage = {
     await sb.from('kv').delete().eq('key', key)
     return { key, deleted: true }
   },
+  // One of Purchasing's settings (pur_settings), like "truck". Both apps
+  // share them, so a number changed there is the one used here too.
+  async setting(key) {
+    const { data, error } = await sb.from('pur_settings').select('value').eq('key', key).maybeSingle()
+    if (error) throw error
+    return data?.value ?? null
+  },
   async list(prefix = '') {
     const { data } = await sb.from('kv').select('key').like('key', `${prefix}%`)
     return { keys: (data || []).map(r => r.key) }

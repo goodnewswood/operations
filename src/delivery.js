@@ -39,6 +39,27 @@ export function lbsPerSFFor(p) {
   return Math.round(actual * 2.33 * 100) / 100;
 }
 
+/* Truckload weight. Purchasing keeps the truck's numbers in its settings
+   (pur_settings "truck"), and lbsPerBf there is what a stacked unit really
+   weighs per board foot, pallet included: 1.5 lb, so a 300-board unit of
+   1x8x5 is about 1,500 lb and 32 of them fill a truck at 48,000. Both apps
+   use that one number. The box weights for parcel shipping are separate
+   (lbsPerSFFor above), checked against real boxes. */
+export const DEFAULT_LBS_PER_BF = 1.5;
+const NOT_WOOD = ["packing", "supplies", "gear", "blades", "onetime", "service"];
+export function truckLbs(lines, products, truck) {
+  const perBf = Number(truck?.lbsPerBf) || DEFAULT_LBS_PER_BF;
+  return (lines || []).reduce((sum, line) => {
+    const p = (products || []).find((x) => x.id === line.productId);
+    if (p && NOT_WOOD.includes(p.category)) return sum;
+    const q = Number(line.qtySF) || 0;
+    const sf = line.displayUnit === "ea" ? q * (Number(p?.sfPerBoard) || 0) : q;
+    // A board foot is a square foot at 1" (nominal) thick.
+    const bf = sf * (Number(p?.thickness) || 1);
+    return sum + bf * perBf;
+  }, 0);
+}
+
 // Boards in a standard unit when the product doesn't say: 300 for 8"
 // wide, 400 for 6". Anything else has no standard.
 export function standardBoardsPerUnit(p) {
@@ -83,7 +104,7 @@ const boardsOn = (line, product) => {
 /* What goes on the truck, line by line. Once the crew has tapped units
    built on an order, those are what's loaded; before that it's the plan
    worked out from the order's quantities. */
-export function deliveryLoad(wo, products) {
+export function deliveryLoad(wo, products, truck) {
   const log = wo.unitLog || [];
   const lines = (wo.lines || []).map((line) => {
     const product = (products || []).find((p) => p.id === line.productId);
@@ -102,13 +123,12 @@ export function deliveryLoad(wo, products) {
       sku: product?.sku || "",
       name: product?.name || line.desc || "Custom item",
       units, short, boards, fromUnits,
-      lbs: (Number(line.qtySF) || 0) * (line.displayUnit === "ea" ? 0 : lbsPerSFFor(product)),
     };
   }).filter(Boolean);
   const units = lines.reduce((s, l) => s + l.units, 0);
-  const estLbs = lines.reduce((s, l) => s + l.lbs, 0) + units * PALLET_LBS;
+  const estLbs = truckLbs(wo.lines, products, truck);
   return {
-    lines: lines.map(({ lbs, ...l }) => l),
+    lines,
     units,
     boards: lines.reduce((s, l) => s + l.boards, 0),
     // What was typed on the bill of lading wins over the estimate.
@@ -134,7 +154,7 @@ export function deliveryDestination(wo, customer, link) {
 
 /* Everything the driver's page shows. shop: the shop's own contact, from
    the settings Purchasing already keeps (pur_settings "shop"). */
-export function deliveryView(wo, customer, products, shop, link) {
+export function deliveryView(wo, customer, products, shop, link, truck) {
   const blind = isBlindShip(wo, customer);
   return {
     number: wo.number || "",
@@ -147,7 +167,7 @@ export function deliveryView(wo, customer, products, shop, link) {
     blind,
     customerPO: wo.customerPO || "",
     to: deliveryDestination(wo, customer, link),
-    load: deliveryLoad(wo, products),
+    load: deliveryLoad(wo, products, truck),
     note: link?.note || "",
     shop: { contact: shop?.contact || "", phone: shop?.phone || "" },
   };

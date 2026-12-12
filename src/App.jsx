@@ -4,7 +4,7 @@ import jsQR from "jsqr";
 import { jsPDF } from "jspdf";
 import { linePaintColor, linePaintNeed, paintStatus, paintNeeds, lowStock } from "./stock.js";
 import { DeliveryView } from "./DeliveryPage.jsx";
-import { PALLET_LBS, lbsPerSFFor, standardBoardsPerUnit, isDropShip, isOneTimeCustomer, isBlindShip, shipToLines, shipToName, validToken, newDeliveryToken, deliveryUrl, deliveryView, etaMessage } from "./delivery.js";
+import { truckLbs, lbsPerSFFor, standardBoardsPerUnit, isDropShip, isOneTimeCustomer, isBlindShip, shipToLines, shipToName, validToken, newDeliveryToken, deliveryUrl, deliveryView, etaMessage } from "./delivery.js";
 import {
   Plus, Trash2, ChevronLeft, ChevronUp, ChevronDown, Users, Package, LayoutGrid, Scissors,
   Boxes, MapPin, AlertTriangle, Check, Clock, CircleDot, User, Copy,
@@ -5270,7 +5270,8 @@ function DriverPageModal({ wo, customer, products, me, drivers = [], onDriversCh
     a.href = `sms:${String(driverPhone).replace(/[^\d+]/g, "")}?&body=${encodeURIComponent(body)}`;
     a.click();
   };
-  const view = { ...deliveryView(wo, customer, products, {}, link || details) };
+  const truck = useTruckSetting();
+  const view = deliveryView(wo, customer, products, {}, link || details, truck);
 
   return (
     <div className="fixed inset-0 z-50 overflow-auto p-4" style={{ background: "rgba(34,29,25,0.6)" }}>
@@ -8152,6 +8153,18 @@ function WorkOrderPrintView({ wo, customer, products, onClose }) {
   );
 }
 
+// Purchasing's truck setting (pounds per board foot and so on), read once
+// and shared by every screen that needs it.
+let truckSettingCache = null;
+function useTruckSetting() {
+  const [truck, setTruck] = useState(truckSettingCache);
+  useEffect(() => {
+    if (truckSettingCache) return;
+    window.storage.setting?.("truck").then((v) => { if (v) { truckSettingCache = v; setTruck(v); } }).catch(() => {});
+  }, []);
+  return truck;
+}
+
 function BOLModal({ wo, customer, products, onSave, onClose }) {
   useBackLayer(true, onClose);
   const totalSF = (wo.lines || []).reduce((sum, l) => sum + (Number(l.qtySF) || 0), 0);
@@ -8166,14 +8179,14 @@ function BOLModal({ wo, customer, products, onSave, onClose }) {
   // or mushroom board comes up short until someone types the real count.
   const saved = wo.bol || {};
   const [pallets, setPallets] = useState(saved.pallets ? String(saved.pallets) : (estimatedPallets > 0 ? String(Math.ceil(estimatedPallets)) : ""));
-  // Each line at its own thickness, plus the pallets themselves.
-  const woodLbs = (wo.lines || []).reduce((sum, l) => {
-    const product = products.find((p) => p.id === l.productId);
-    if (product && (isShelfStock(product) || isService(product))) return sum;
-    return sum + (Number(l.qtySF) || 0) * lbsPerSFFor(product);
-  }, 0);
-  const estWeight = (n) => String(Math.round((woodLbs + n * PALLET_LBS) / 10) * 10);
-  const [weight, setWeight] = useState(saved.weight ? String(saved.weight) : estWeight(Number(saved.pallets) || Math.ceil(estimatedPallets)));
+  // Board feet times the truck's pounds per board foot (Purchasing's
+  // setting, pallet included), so it matches how the trucks are loaded.
+  const truck = useTruckSetting();
+  const woodLbs = truckLbs(wo.lines, products, truck);
+  const estWeight = () => String(Math.round(woodLbs / 10) * 10);
+  const [weight, setWeight] = useState(saved.weight ? String(saved.weight) : estWeight());
+  // The truck setting arrives a moment after the form opens.
+  useEffect(() => { if (!saved.weight) setWeight(estWeight()); }, [woodLbs]);
   const [date, setDate] = useState(today());
   const [carrier, setCarrier] = useState(wo.shipVia || "");
   const bolNumber = `BOL-${wo.number}`;

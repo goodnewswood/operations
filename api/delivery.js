@@ -58,9 +58,9 @@ async function changeList(key, fn) {
   throw new Error("The office app was saving at the same moment. Try again.");
 }
 
-async function shopSettings() {
+async function setting(key) {
   try {
-    const { value } = await readRow("pur_settings", "shop");
+    const { value } = await readRow("pur_settings", key);
     return value || {};
   } catch { return {}; }
 }
@@ -93,9 +93,9 @@ async function open(token) {
 }
 
 async function view(wo) {
-  const [customers, products, shop] = await Promise.all([readList(KEYS.customers), readList(KEYS.products), shopSettings()]);
+  const [customers, products, shop, truck] = await Promise.all([readList(KEYS.customers), readList(KEYS.products), setting("shop"), setting("truck")]);
   const customer = customers.find((c) => c.id === wo.customerId);
-  return deliveryView(wo, customer, products, shop, wo.driverLink);
+  return deliveryView(wo, customer, products, shop, wo.driverLink, truck);
 }
 
 export async function GET(req) {
