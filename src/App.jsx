@@ -4,7 +4,10 @@ import jsQR from "jsqr";
 import { jsPDF } from "jspdf";
 import { linePaintColor, linePaintNeed, paintStatus, paintNeeds, lowStock } from "./stock.js";
 import { DeliveryView } from "./DeliveryPage.jsx";
-import { truckLbs, lbsPerSFFor, standardBoardsPerUnit, isDropShip, isOneTimeCustomer, isBlindShip, shipToLines, shipToName, validToken, newDeliveryToken, deliveryUrl, deliveryView, etaMessage } from "./delivery.js";
+import { UnitTruck } from "./UnitTruck.jsx";
+import { CustomerView } from "./CustomerPage.jsx";
+import { canHavePortal, customerView, newPortalToken, portalUrl } from "./customerPortal.js";
+import { CARRIERS, carrierLabel, trackingLink, truckLbs, lbsPerSFFor, standardBoardsPerUnit, isDropShip, isOneTimeCustomer, isBlindShip, shipToLines, shipToName, validToken, newDeliveryToken, deliveryUrl, deliveryView, etaMessage } from "./delivery.js";
 import {
   Plus, Trash2, ChevronLeft, ChevronUp, ChevronDown, Users, Package, LayoutGrid, Scissors,
   Boxes, MapPin, AlertTriangle, Check, Clock, CircleDot, User, Copy,
@@ -4519,24 +4522,6 @@ async function gnwsApi(path, body) {
   return data;
 }
 
-const CARRIERS = [["ups", "UPS"], ["usps", "USPS"], ["fedex", "FedEx"], ["dhl_express", "DHL Express"], ["ontrac", "OnTrac"]];
-const carrierLabel = (c) => (CARRIERS.find(([k]) => k === String(c || "").toLowerCase()) || [c, c || "Carrier"])[1];
-
-// The carrier's own public tracking page. Shippo's links for UPS are long
-// and odd-looking in an email, and hand-added numbers have no link at all,
-// so every link is built the same clean way from carrier and number.
-const TRACK_URL = {
-  ups: (n) => `https://www.ups.com/track?tracknum=${n}`,
-  usps: (n) => `https://tools.usps.com/go/TrackConfirmAction?tLabels=${n}`,
-  fedex: (n) => `https://www.fedex.com/fedextrack/?trknbr=${n}`,
-  dhl_express: (n) => `https://www.dhl.com/us-en/home/tracking/tracking-express.html?tracking-id=${n}`,
-  ontrac: (n) => `https://www.ontrac.com/tracking/?number=${n}`,
-};
-function trackingLink(s) {
-  const make = TRACK_URL[String(s?.carrier || "").toLowerCase()];
-  return make && s?.trackingNumber ? make(encodeURIComponent(s.trackingNumber)) : s?.trackingUrl || "";
-}
-
 // Where the box is going, in Shippo's shape. On a drop ship it's the end
 // customer, never the distributor.
 /* Some customers never get the boxes themselves. Huasna sells to its own
@@ -5031,85 +5016,6 @@ function unitProgress(wo, products) {
   });
   const done = cells.reduce((s, f) => s + f, 0);
   return { cells, done, total: t.reduce((s, x) => s + x.target, 0) };
-}
-
-/* The little truck: an old-style yellow pickup (round cab, fat fenders, whitewalls,
-   the GNWS logo on the door) whose bed is a battery. Its cells fill as units
-   get built; a short unit fills part of a cell. */
-function UnitTruck({ cells, height = 46, maxWidth = 420 }) {
-  const H = height;
-  const n = Math.max(1, cells.length);
-  const front = H * 1.75; // cab and hood
-  const gap = n > 24 ? 1.5 : Math.max(1.5, H * 0.05);
-  const cellW = Math.max(3, Math.min(H * 0.42, (maxWidth - front - 12) / n - gap));
-  const bedW = n * (cellW + gap) + gap + 4;
-  const bx = 5; // bed starts after the battery nub
-  const bedTop = H * 0.16, bedH = H * 0.52;
-  const yb = H * 0.78; // bottom of the body
-  const x0 = bx + bedW + 1; // back of the cab
-  const cw = H * 0.72, hl = H * 0.82;
-  const nose = x0 + cw + hl + H * 0.16;
-  const W = nose + H * 0.06;
-  const r = H * 0.17; // tire
-  const wy = yb + H * 0.04;
-  const body = "#E9B92F", ink = C.ink, chrome = "#d9d6cf"; // Leo's yellow
-  const full = cells.length > 0 && cells.every((f) => f >= 0.999);
-  const frontWheel = x0 + cw + hl * 0.62;
-  const rearWheels = bedW > H * 4.2 ? [bx + bedW * 0.28, bx + bedW * 0.74] : [bx + bedW * 0.62];
-  const fender = (cx) => `M ${cx - r * 1.75} ${yb} Q ${cx - r * 1.6} ${yb - r * 1.75} ${cx} ${yb - r * 1.8} Q ${cx + r * 1.6} ${yb - r * 1.75} ${cx + r * 1.75} ${yb} Z`;
-  const wheel = (cx, k) => (
-    <g key={k}>
-      <circle cx={cx} cy={wy} r={r} fill={ink} />
-      <circle cx={cx} cy={wy} r={r * 0.66} fill="#fff" />
-      <circle cx={cx} cy={wy} r={r * 0.45} fill={chrome} stroke={ink} strokeWidth={Math.max(0.6, H * 0.012)} />
-    </g>
-  );
-  const sw = Math.max(1, H * 0.03);
-  return (
-    <svg width={W} height={wy + r + 1} viewBox={`0 0 ${W} ${wy + r + 1}`} role="img"
-      aria-label={`${num(cells.reduce((s, f) => s + f, 0), 1)} of ${cells.length} units built`} style={{ display: "block", maxWidth: "100%" }}>
-      {/* running board and frame */}
-      <rect x={bx + H * 0.1} y={yb - H * 0.02} width={nose - bx - H * 0.2} height={H * 0.06} rx={H * 0.02} fill={ink} />
-      {/* rear fenders, tucked under the bed so they never cover a cell */}
-      {rearWheels.map((cx, i) => <path key={i} d={fender(cx)} fill={body} stroke={ink} strokeWidth={sw} />)}
-      {/* bed: the battery */}
-      <rect x={0} y={bedTop + bedH * 0.32} width={bx} height={bedH * 0.36} rx={1.5} fill={ink} />
-      <rect x={bx} y={bedTop} width={bedW} height={bedH} rx={H * 0.05} fill={C.paper} stroke={ink} strokeWidth={sw} />
-      {cells.map((f, i) => {
-        const x = bx + 2 + gap + i * (cellW + gap);
-        const ch = bedH - 2 * (gap + 2);
-        const y = bedTop + gap + 2;
-        return (
-          <g key={i}>
-            <rect x={x} y={y} width={cellW} height={ch} rx={1.2} fill={C.kraft} />
-            {f > 0 && <rect x={x} y={y + ch * (1 - f)} width={cellW} height={ch * f} rx={1.2} fill={full ? C.gold : C.moss} />}
-          </g>
-        );
-      })}
-      {/* cab and hood */}
-      <path
-        d={`M ${x0} ${yb} L ${x0} ${H * 0.2} Q ${x0} ${H * 0.03} ${x0 + H * 0.2} ${H * 0.03} L ${x0 + cw - H * 0.18} ${H * 0.03}
-            Q ${x0 + cw - H * 0.04} ${H * 0.03} ${x0 + cw + H * 0.02} ${H * 0.36} L ${x0 + cw + hl} ${H * 0.4}
-            Q ${nose} ${H * 0.42} ${nose} ${H * 0.58} L ${nose} ${yb} Z`}
-        fill={body} stroke={ink} strokeWidth={sw} strokeLinejoin="round" />
-      {/* window */}
-      <path d={`M ${x0 + H * 0.1} ${H * 0.34} L ${x0 + H * 0.1} ${H * 0.17} Q ${x0 + H * 0.1} ${H * 0.1} ${x0 + H * 0.2} ${H * 0.1} L ${x0 + cw - H * 0.2} ${H * 0.1} Q ${x0 + cw - H * 0.1} ${H * 0.1} ${x0 + cw - H * 0.05} ${H * 0.34} Z`}
-        fill="#dfe8ee" stroke={ink} strokeWidth={sw * 0.6} />
-      {/* door with the GNWS logo */}
-      <circle cx={x0 + cw * 0.46} cy={H * 0.56} r={H * 0.15} fill="#fff" stroke={ink} strokeWidth={sw * 0.5} />
-      <image href="/logos/gnws.png" x={x0 + cw * 0.46 - H * 0.14} y={H * 0.56 - H * 0.14} width={H * 0.28} height={H * 0.28} />
-      {/* front fender, grille, headlight, bumper */}
-      <path d={fender(frontWheel)} fill={body} stroke={ink} strokeWidth={sw} />
-      {[0, 1, 2].map((i) => (
-        <rect key={i} x={nose - H * 0.1 + i * H * 0.03} y={H * 0.5} width={H * 0.018} height={H * 0.24} fill={chrome} />
-      ))}
-      <circle cx={frontWheel + r * 1.1} cy={yb - r * 1.45} r={H * 0.07} fill="#fff6c8" stroke={ink} strokeWidth={sw * 0.7} />
-      <rect x={nose - H * 0.04} y={yb - H * 0.06} width={H * 0.12} height={H * 0.08} rx={H * 0.03} fill={chrome} stroke={ink} strokeWidth={sw * 0.5} />
-      <rect x={bx - 2} y={yb - H * 0.06} width={H * 0.1} height={H * 0.07} rx={H * 0.03} fill={chrome} stroke={ink} strokeWidth={sw * 0.5} />
-      {rearWheels.map((cx, i) => wheel(cx, `r${i}`))}
-      {wheel(frontWheel, "f")}
-    </svg>
-  );
 }
 
 function UnitTracker({ wo, products, me, onChange }) {
@@ -6044,7 +5950,60 @@ function ImportInvoiceModal({ customers, products, onClose, onImported }) {
   );
 }
 
-function CustomersTab({ customers, onChange }) {
+/* A customer's private page: their orders, where each stands, the units
+   truck, ship dates, the driver's ETA and delivery photos, tracking. No
+   prices or notes. See src/customerPortal.js. */
+function CustomerPortalPanel({ c, workOrders, products, me, onUpdate }) {
+  const [preview, setPreview] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const link = c.portalLink?.active ? c.portalLink : null;
+  if (!canHavePortal(c)) return null;
+  const url = link ? portalUrl(window.location.origin, link.token) : "";
+  const copy = async () => { try { await navigator.clipboard.writeText(url); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch { prompt("Copy this link:", url); } };
+  const send = (how) => {
+    const msg = `Here's your page for following your orders with Good News Wood Salvation, from the shop floor to delivery: ${url}`;
+    const a = document.createElement("a");
+    a.href = how === "email"
+      ? `mailto:${c.email || ""}?subject=${encodeURIComponent("Your orders with Good News Wood Salvation")}&body=${encodeURIComponent(msg)}`
+      : `sms:${String(c.phone || "").replace(/[^\d+]/g, "")}?&body=${encodeURIComponent(msg)}`;
+    a.click();
+  };
+  const make = () => onUpdate({ portalLink: { token: newPortalToken(), active: true, createdAt: new Date().toISOString(), by: me || "" } });
+  const turnOff = () => { if (confirm(`Turn off ${c.company}'s page? Their link stops working.`)) onUpdate({ portalLink: { ...c.portalLink, active: false } }); };
+  const view = preview ? customerView(c, workOrders, products, {}) : null;
+  return (
+    <div className="mt-3 pt-3 space-y-2" style={{ borderTop: `1px solid ${C.kraft}` }}>
+      <div className="flex items-center gap-1.5" style={{ fontWeight: 700, color: C.moss }}><ExternalLink size={14} /> Customer page</div>
+      <div className="text-xs" style={{ color: C.faint }}>A private link where they can follow their orders: where each is in the shop, units built, ship dates, the driver's ETA and delivery photos. No prices or notes.</div>
+      {link ? (
+        <>
+          <div className="flex gap-2 items-center">
+            <input readOnly style={{ ...inputStyle, fontFamily: MONO, fontSize: 12 }} value={url} onFocus={(e) => e.target.select()} />
+            <Btn onClick={copy}><Copy size={14} /> {copied ? "Copied" : "Copy"}</Btn>
+          </div>
+          <div className="flex gap-2 flex-wrap">
+            {c.email && <Btn kind="primary" onClick={() => send("email")}><Mail size={14} /> Email it</Btn>}
+            {c.phone && <Btn kind="primary" onClick={() => send("text")}><Mail size={14} /> Text it</Btn>}
+            <Btn onClick={() => setPreview(!preview)}>{preview ? "Hide preview" : "Preview their page"}</Btn>
+            <Btn onClick={turnOff}><X size={14} /> Turn off</Btn>
+          </div>
+        </>
+      ) : (
+        <div className="flex gap-2 flex-wrap">
+          <Btn kind="primary" onClick={make}><ExternalLink size={14} /> Make their page</Btn>
+          <Btn onClick={() => setPreview(!preview)}>{preview ? "Hide preview" : "Preview their page"}</Btn>
+        </div>
+      )}
+      {view && (
+        <div style={{ border: `1px solid ${C.kraftDark}`, borderRadius: 6, overflow: "hidden" }}>
+          <CustomerView view={view} preview />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CustomersTab({ customers, onChange, workOrders = [], products = [], me }) {
   const [openId, setOpenId] = useState(null);
   useBackLayer(!!openId, () => setOpenId(null));
   const [pinnedId, setPinnedId] = useState(null);
@@ -6158,6 +6117,8 @@ function CustomersTab({ customers, onChange }) {
                       <Field label="Knot / defect tolerance"><input style={inputStyle} value={c.spec?.knotTolerance || ""} onChange={(e) => updateSpec(c.id, { knotTolerance: e.target.value })} placeholder="e.g. no knots over 1 inch" /></Field>
                       <Field label="Other notes"><textarea style={{ ...inputStyle, minHeight: 60 }} value={c.spec?.notes || ""} onChange={(e) => updateSpec(c.id, { notes: e.target.value })} /></Field>
                     </div>
+
+                    <CustomerPortalPanel c={c} workOrders={workOrders} products={products} me={me} onUpdate={(patch) => update(c.id, patch)} />
                   </div>
                 )}
               </div>
@@ -15457,7 +15418,7 @@ export default function App() {
                 </button>
               ))}
             </div>
-            {contactsSubTab === "customers" && <CustomersTab customers={customers} onChange={setCustomers} />}
+            {contactsSubTab === "customers" && <CustomersTab customers={customers} onChange={setCustomers} workOrders={workOrders} products={products} me={deviceUser} />}
             {contactsSubTab === "vendors" && <VendorsTab suppliers={suppliers} onChange={setSuppliers} />}
           </div>
         )}

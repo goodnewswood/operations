@@ -92,9 +92,30 @@ export function shipToLines(s) {
 }
 export const shipToName = (s) => s?.company || s?.name || "";
 
+/* ---- Tracking links (parcel shipments on an order) ---- */
+
+export const CARRIERS = [["ups", "UPS"], ["usps", "USPS"], ["fedex", "FedEx"], ["dhl_express", "DHL Express"], ["ontrac", "OnTrac"]];
+export const carrierLabel = (c) => (CARRIERS.find(([k]) => k === String(c || "").toLowerCase()) || [c, c || "Carrier"])[1];
+
+// The carrier's own public tracking page. Shippo's links for UPS are long
+// and odd-looking in an email, and hand-added numbers have no link at all,
+// so every link is built the same clean way from carrier and number.
+const TRACK_URL = {
+  ups: (n) => `https://www.ups.com/track?tracknum=${n}`,
+  usps: (n) => `https://tools.usps.com/go/TrackConfirmAction?tLabels=${n}`,
+  fedex: (n) => `https://www.fedex.com/fedextrack/?trknbr=${n}`,
+  dhl_express: (n) => `https://www.dhl.com/us-en/home/tracking/tracking-express.html?tracking-id=${n}`,
+  ontrac: (n) => `https://www.ontrac.com/tracking/?number=${n}`,
+};
+export function trackingLink(s) {
+  const make = TRACK_URL[String(s?.carrier || "").toLowerCase()];
+  return make && s?.trackingNumber ? make(encodeURIComponent(s.trackingNumber)) : s?.trackingUrl || "";
+}
+
+
 /* ---- The driver's view ---- */
 
-const boardsOn = (line, product) => {
+export const boardsOn = (line, product) => {
   const q = Number(line.qtySF) || 0;
   if (line.displayUnit === "ea") return q;
   const per = Number(product?.sfPerBoard);
