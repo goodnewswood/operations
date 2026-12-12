@@ -11,7 +11,7 @@ import {
   Ruler, Palette, StickyNote, ClipboardList, Truck, RefreshCw,
   Play, Pause, Square, Timer, CalendarDays, Tag, QrCode, Printer,
   FileText, X, Search, Pencil, Star, Settings, Menu, ExternalLink,
-  Archive, RotateCcw, GripVertical, Mail, Camera, ChevronRight, ListChecks, ShoppingCart, Wrench
+  Archive, RotateCcw, GripVertical, Mail, Camera, ChevronRight, ListChecks, ShoppingCart, Wrench, BookOpen
 } from "lucide-react";
 
 /* ============================================================
@@ -81,6 +81,7 @@ const KEY = {
   runs: "gnws-shared-runs-v1",
   haul: "gnws-shared-haul-v1", // Trucks & dumps: what we owe Ero and Buck
   equipment: "gnws-shared-equipment-v1", // Vehicles & equipment: each one, its service log, problems and schedule
+  sops: "gnws-shared-sops-v1", // SOPs: sections and the procedures in them
   // GNWS Office owns these. Ops loads them only so a work order edit can
   // carry its dates and customer up to them (see carryWorkOrderUp).
   quotes: "gnws-shared-quotes-v1",
@@ -12583,6 +12584,158 @@ function EndOfDayView({ shifts, onShiftsChange, sortLog, workOrders, team, me, o
   );
 }
 
+/* ---------------- SOPs ----------------
+   How we do things, written down. One list holds it all, row by row:
+   - kind "section": a heading like "Building units"
+   - kind "sop": one procedure inside a section (title and text)
+   Anyone can add or edit. The text is plain: a line starting "## " is a
+   heading, "1. " a numbered step, "- " a bullet, and a blank line starts
+   a new paragraph. Each SOP shows who changed it last and when. */
+function SopText({ text }) {
+  const blocks = [];
+  String(text || "").split("\n").forEach((raw) => {
+    const line = raw.trimEnd();
+    const last = blocks[blocks.length - 1];
+    const step = /^\s*(\d+)[.)]\s+(.*)$/.exec(line);
+    const bullet = /^\s*[-*]\s+(.*)$/.exec(line);
+    if (!line.trim()) blocks.push({ t: "gap" });
+    else if (line.startsWith("## ")) blocks.push({ t: "h", text: line.slice(3) });
+    else if (step) { if (last?.t === "ol") last.items.push(step[2]); else blocks.push({ t: "ol", start: Number(step[1]), items: [step[2]] }); }
+    else if (bullet) { if (last?.t === "ul") last.items.push(bullet[1]); else blocks.push({ t: "ul", items: [bullet[1]] }); }
+    else if (last?.t === "p") last.text += ` ${line.trim()}`;
+    else blocks.push({ t: "p", text: line.trim() });
+  });
+  return (
+    <div className="space-y-2" style={{ fontSize: 15, lineHeight: 1.5 }}>
+      {blocks.map((b, i) => {
+        if (b.t === "gap") return null;
+        if (b.t === "h") return <div key={i} style={{ fontWeight: 800, fontSize: 16, marginTop: 14 }}>{b.text}</div>;
+        if (b.t === "ol") return <ol key={i} start={b.start} className="space-y-1" style={{ paddingLeft: 22, listStyle: "decimal" }}>{b.items.map((x, j) => <li key={j}>{x}</li>)}</ol>;
+        if (b.t === "ul") return <ul key={i} className="space-y-1" style={{ paddingLeft: 20, listStyle: "disc" }}>{b.items.map((x, j) => <li key={j}>{x}</li>)}</ul>;
+        return <p key={i}>{b.text}</p>;
+      })}
+    </div>
+  );
+}
+
+function SopsTab({ rows, onChange, me }) {
+  const [openId, setOpenId] = useState(null);
+  const [editing, setEditing] = useState(null); // { id, title, body, sectionId } or { id, section: true, title }
+  const sections = rows.filter((r) => r.kind === "section").sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || String(a.title).localeCompare(String(b.title)));
+  const sopsIn = (sid) => rows.filter((r) => r.kind === "sop" && r.sectionId === sid).sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || String(a.title).localeCompare(String(b.title)));
+  const stamp = () => ({ updatedAt: new Date().toISOString(), updatedBy: me || "" });
+  const open = rows.find((r) => r.id === openId && r.kind === "sop");
+
+  const saveEdit = () => {
+    const e = editing;
+    const title = e.title.trim();
+    if (!title) return;
+    if (rows.some((r) => r.id === e.id)) onChange(rows.map((r) => (r.id === e.id ? { ...r, title, ...(e.section ? {} : { body: e.body, sectionId: e.sectionId }), ...stamp() } : r)));
+    else onChange([...rows, e.section
+      ? { id: e.id, kind: "section", title, order: sections.length, ...stamp() }
+      : { id: e.id, kind: "sop", sectionId: e.sectionId, title, body: e.body, order: sopsIn(e.sectionId).length, ...stamp() }]);
+    if (!e.section) setOpenId(e.id);
+    setEditing(null);
+  };
+  const remove = (r) => {
+    const kids = r.kind === "section" ? sopsIn(r.id) : [];
+    if (kids.length) { alert(`Move or delete the ${kids.length} SOP${kids.length === 1 ? "" : "s"} in "${r.title}" first.`); return; }
+    if (!confirm(`Delete "${r.title}"?`)) return;
+    onChange(rows.filter((x) => x.id !== r.id));
+    if (openId === r.id) setOpenId(null);
+    setEditing(null);
+  };
+
+  if (editing) {
+    const e = editing;
+    const isNew = !rows.some((r) => r.id === e.id);
+    return (
+      <div className="max-w-3xl">
+        <div className="flex items-center justify-between mb-3">
+          <div style={{ fontWeight: 800, fontSize: 20 }}>{isNew ? (e.section ? "New section" : "New SOP") : (e.section ? "Edit section" : "Edit SOP")}</div>
+          <Btn onClick={() => setEditing(null)}><X size={14} /> Cancel</Btn>
+        </div>
+        <div className="rounded-sm p-4 space-y-3" style={{ background: C.panel, border: `1px solid ${C.kraftDark}` }}>
+          <Field label={e.section ? "Section name" : "Title"}>
+            <input style={inputStyle} autoFocus value={e.title} onChange={(x) => setEditing({ ...e, title: x.target.value })} placeholder={e.section ? "Building units" : "How the unit labels are set up"} />
+          </Field>
+          {!e.section && (
+            <>
+              <Field label="Section">
+                <select style={inputStyle} value={e.sectionId} onChange={(x) => setEditing({ ...e, sectionId: x.target.value })}>
+                  {sections.map((sec) => <option key={sec.id} value={sec.id}>{sec.title}</option>)}
+                </select>
+              </Field>
+              <Field label="Steps and notes">
+                <textarea style={{ ...inputStyle, minHeight: 360, fontFamily: MONO, fontSize: 13, lineHeight: 1.5 }} value={e.body} onChange={(x) => setEditing({ ...e, body: x.target.value })} />
+              </Field>
+              <div className="text-xs" style={{ color: C.faint }}>
+                Start a line with "1." for a numbered step, "-" for a bullet, or "## " for a heading. Leave a blank line between paragraphs.
+              </div>
+            </>
+          )}
+          <div className="flex gap-2 flex-wrap">
+            <Btn kind="primary" disabled={!e.title.trim()} onClick={saveEdit}><Check size={14} /> Save</Btn>
+            {!isNew && <Btn onClick={() => remove(rows.find((r) => r.id === e.id))}><Trash2 size={14} /> Delete</Btn>}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (open) {
+    const sec = sections.find((x) => x.id === open.sectionId);
+    return (
+      <div className="max-w-3xl">
+        <button className="mb-3 text-sm flex items-center gap-1" style={{ color: C.faint }} onClick={() => setOpenId(null)}><ChevronLeft size={15} /> All SOPs</button>
+        <div className="rounded-sm p-5" style={{ background: C.panel, border: `1px solid ${C.kraftDark}` }}>
+          <div className="flex items-start justify-between gap-3 mb-1">
+            <div>
+              <div style={{ fontFamily: MONO, fontSize: 11, color: C.faint, letterSpacing: "0.08em" }}>{(sec?.title || "").toUpperCase()}</div>
+              <div style={{ fontWeight: 800, fontSize: 22, lineHeight: 1.2 }}>{open.title}</div>
+            </div>
+            <Btn onClick={() => setEditing({ id: open.id, title: open.title, body: open.body || "", sectionId: open.sectionId })}><Pencil size={14} /> Edit</Btn>
+          </div>
+          {open.updatedAt && <div className="text-xs mb-4" style={{ color: C.faint }}>Last changed {eqDay(localDay(open.updatedAt))}{open.updatedBy ? ` by ${open.updatedBy}` : ""}</div>}
+          {open.body ? <SopText text={open.body} /> : <div className="text-sm" style={{ color: C.faint }}>Nothing written yet. Tap Edit to add the steps.</div>}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="max-w-3xl">
+      <div className="flex items-center justify-between gap-2 mb-1 flex-wrap">
+        <div style={{ fontWeight: 800, fontSize: 20 }}>SOPs</div>
+        <Btn onClick={() => setEditing({ id: uid(), section: true, title: "" })}><Plus size={14} /> New section</Btn>
+      </div>
+      <div className="text-sm mb-4" style={{ color: C.faint }}>How we do things here, step by step. Anyone can add to these or fix them.</div>
+      {sections.length === 0 && <div className="text-sm py-8 text-center" style={{ color: C.faint }}>No sections yet. Start with New section.</div>}
+      <div className="space-y-4">
+        {sections.map((sec) => (
+          <div key={sec.id} className="rounded-sm" style={{ background: C.panel, border: `1px solid ${C.kraftDark}` }}>
+            <div className="flex items-center justify-between gap-2 px-4 py-3" style={{ borderBottom: `1px solid ${C.kraft}` }}>
+              <div style={{ fontWeight: 800, fontSize: 16 }}>{sec.title}</div>
+              <div className="flex gap-2">
+                <button className="text-xs underline" style={{ color: C.faint }} onClick={() => setEditing({ id: sec.id, section: true, title: sec.title })}>Rename</button>
+                <Btn onClick={() => setEditing({ id: uid(), title: "", body: "", sectionId: sec.id })}><Plus size={14} /> Add SOP</Btn>
+              </div>
+            </div>
+            {sopsIn(sec.id).length === 0 ? (
+              <div className="px-4 py-3 text-sm" style={{ color: C.faint }}>No SOPs in this section yet.</div>
+            ) : sopsIn(sec.id).map((sop) => (
+              <button key={sop.id} onClick={() => setOpenId(sop.id)} className="w-full text-left px-4 py-3 flex items-center justify-between gap-2 hover:opacity-80" style={{ borderTop: `1px solid ${C.kraft}` }}>
+                <span style={{ fontWeight: 600 }}>{sop.title}</span>
+                <ChevronRight size={16} style={{ color: C.faint }} />
+              </button>
+            ))}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /* ---------------- Vehicles & equipment ----------------
    The trucks, trailers, forklift and big shop machines, and what's been
    done to each. One list holds it all, row by row:
@@ -13858,6 +14011,7 @@ export default function App() {
   const [runs, _setRuns] = useState([]);
   const [haul, _setHaul] = useState([]);
   const [equipment, _setEquipment] = useState([]);
+  const [sops, _setSops] = useState([]);
   const [invLog, _setInvLog] = useState([]);
   const [goals, setGoals] = useState({ boardsPerHour: 100 });
   // Office's records, loaded only so work order edits can carry up to them.
@@ -13885,7 +14039,7 @@ export default function App() {
   const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 });
 
   useEffect(() => {
-    latestRef.current = { customers, products, workOrders, sortLog, team, suppliers, purchaseOrders, units, shifts, invLog, schedule, tasks, runs, haul, equipment };
+    latestRef.current = { customers, products, workOrders, sortLog, team, suppliers, purchaseOrders, units, shifts, invLog, schedule, tasks, runs, haul, equipment, sops };
   });
 
   const refreshHistoryCounts = () => setHistoryCounts({ undo: historyRef.current.length, redo: futureRef.current.length });
@@ -13927,6 +14081,7 @@ export default function App() {
     _setRuns(snap.runs || []);
     _setHaul(snap.haul || []);
     _setEquipment(snap.equipment || []);
+    _setSops(snap.sops || []);
     skipHistoryRef.current = false;
   };
 
@@ -14021,6 +14176,7 @@ export default function App() {
   const setRuns = (v) => { pushHistory(); _setRuns(v); };
   const setHaul = (v) => { pushHistory(); _setHaul(v); };
   const setEquipment = (v) => { pushHistory(); _setEquipment(v); };
+  const setSops = (v) => { pushHistory(); _setSops(v); };
 
   // Work order history (see describeWOChanges). Its own collection, and
   // deliberately not part of undo snapshots: undoing a change is itself
@@ -14179,6 +14335,7 @@ export default function App() {
     { key: KEY.runs, set: _setRuns, get: () => runs, arr: true },
     { key: KEY.haul, set: _setHaul, get: () => haul, arr: true },
     { key: KEY.equipment, set: _setEquipment, get: () => equipment, arr: true },
+    { key: KEY.sops, set: _setSops, get: () => sops, arr: true },
     { key: KEY.quotes, set: setQuotes, get: () => quotes, arr: true },
     { key: KEY.salesOrders, set: setSalesOrders, get: () => salesOrders, arr: true },
     { key: KEY.goals, set: (d) => setGoals(d && !Array.isArray(d) ? d : { boardsPerHour: 100 }), get: () => goals, arr: false },
@@ -14471,6 +14628,7 @@ export default function App() {
   useEffect(() => { if (loaded) saveKey(KEY.runs, runs); }, [runs, loaded]);
   useEffect(() => { if (loaded) saveKey(KEY.haul, haul); }, [haul, loaded]);
   useEffect(() => { if (loaded) saveKey(KEY.equipment, equipment); }, [equipment, loaded]);
+  useEffect(() => { if (loaded) saveKey(KEY.sops, sops); }, [sops, loaded]);
   useEffect(() => { if (loaded) saveKey(KEY.quotes, quotes); }, [quotes, loaded]);
   useEffect(() => { if (loaded) saveKey(KEY.salesOrders, salesOrders); }, [salesOrders, loaded]);
   useEffect(() => { if (loaded) saveKey(KEY.goals, goals); }, [goals, loaded]);
@@ -14672,7 +14830,7 @@ export default function App() {
      rather than a fixed home screen. Repeats collapse — bouncing between
      two tabs shouldn't build a stack you have to unwind press by press. */
   const tabStackRef = useRef([tab]);
-  const TAB_IDS = ["dashboard", "week", "work", "orders", "inventory", "contacts", "schedule", "time", "reports", "prices", "equipment"];
+  const TAB_IDS = ["dashboard", "week", "work", "orders", "inventory", "contacts", "schedule", "time", "reports", "prices", "equipment", "sops"];
   const goTab = (next) => {
     if (!next || next === tab || !TAB_IDS.includes(next)) return;
     const stack = tabStackRef.current;
@@ -14853,6 +15011,7 @@ export default function App() {
     { id: "schedule", label: "Schedule", short: "Sched", icon: CalendarDays },
     { id: "time", label: "Time", short: "Time", icon: Clock },
     { id: "equipment", label: "Vehicles", short: "Fleet", icon: Wrench },
+    { id: "sops", label: "SOPs", short: "SOPs", icon: BookOpen },
     { id: "reports", label: "Reports", short: "Rates", icon: Timer },
     { id: "prices", label: "Walk-in Prices", short: "Prices", icon: Tag },
   ];
@@ -15215,6 +15374,7 @@ export default function App() {
         )}
 
         {tab === "prices" && <WalkInPricesTab products={products} />}
+        {tab === "sops" && <SopsTab rows={sops} onChange={setSops} me={deviceUser} />}
         {tab === "equipment" && (
           <EquipmentTab rows={equipment} onChange={setEquipment} team={team} me={deviceUser} onAddTeamMember={addTeamMember} />
         )}
