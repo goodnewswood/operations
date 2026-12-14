@@ -79,7 +79,7 @@ Set "dropShip" true and fill "shipTo" only when the order gives a ship-to addres
 "details" is anything the shop floor needs to know beyond the line items, in one short plain sentence, for example "customer wants as many rough sawn marks as possible". Leave it "" if there's nothing. "notes" is any other context worth keeping, or "".
 "payment.amount" is the money already paid or sent, "method" is how (Melio, Zelle, card, check...), "reference" is its payment or transaction ID, and "paid" is true only when the order says it was paid or sent. Use 0, "", "" and false when it says nothing about payment.
 "unit" should be "sf", "board", "plank", "box", or "ea": guess "sf" if it's unclear, since most line items here are priced per square foot. "unitPrice" is the price per that unit when the order states one (for "$6/sf" it is 6), else 0. Never work a price out from a total.${catalogLines ? `
-"sku" must be copied exactly from this list of the shop's items, picking the one the line is describing. Match on size, profile and finish (for example "5 inch tongue and groove natural" is TNG-548-NAT, "1x8x5 redwood unsorted" is 185RAW). Use "" only when nothing on the list is a reasonable match:
+"sku" must be copied exactly from this list of the shop's items, picking the one the line is describing. Match on size, profile and finish (for example "5 inch tongue and groove natural" is RW-TNG-548-NAT, "1x8x5 redwood unsorted" is RW-185RAW). Use "" only when nothing on the list is a reasonable match:
 ${catalogLines}` : `
 Leave "sku" as "".`}
 Use "" or [] for anything not present on the document.`;

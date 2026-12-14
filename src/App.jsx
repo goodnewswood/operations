@@ -1163,12 +1163,20 @@ function productSuffix(lines, products) {
   return skus.length === 1 ? `${totalSF}SF-${skus[0]}` : `${totalSF}SF`;
 }
 
+/* Species codes lead every wood SKU (Ero, Dec 14): RW- for redwood, DF-
+   for Doug fir. Redwood used to have no prefix (185RAW, TNG-548-NAT), and
+   old POs, sort runs, Shopify listings and saved links still say it that
+   way. So wherever two SKUs are compared or a SKU is read for its size,
+   a leading RW- is ignored: RW-185RAW and 185RAW are the same item. */
+const skuKey = (s) => String(s || "").trim().toUpperCase().replace(/^RW-/, "");
+const sameSku = (a, b) => !!a && !!b && skuKey(a) === skuKey(b);
+
 // Finds the catalog item an imported line is talking about. The SKU the
 // reader picked off our own list is trusted first; the rest is a fallback
 // for older imports and for text the reader wasn't sure about, scoring
 // how much of a product's SKU and name shows up in the description.
 function matchProductForImport({ sku, description }, products) {
-  const clean = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const clean = (s) => String(s || "").toLowerCase().replace(/^\s*rw-/, "").replace(/[^a-z0-9]+/g, " ").trim();
   const wanted = clean(sku);
   if (wanted) {
     const exact = (products || []).find((p) => clean(p.sku) === wanted);
@@ -1397,14 +1405,14 @@ const pieceText = (p, qtySF) => {
 // uses to find where boards land.
 const findRawSource = (p, products) => {
   if (!p) return null;
-  if (p.sourceBoardSku) return products.find((r) => r.sku === p.sourceBoardSku) || null;
+  if (p.sourceBoardSku) return products.find((r) => sameSku(r.sku, p.sourceBoardSku)) || null;
   if (p.groupId) return products.find((r) => r.groupId === p.groupId && r.role === "raw") || null;
   return null;
 };
 
 const resolveRawProduct = (entry, products) => {
   if (entry?.rawProductId) return products.find((p) => p.id === entry.rawProductId) || null;
-  if (entry?.rawSku) return products.find((p) => p.sku === entry.rawSku) || null;
+  if (entry?.rawSku) return products.find((p) => sameSku(p.sku, entry.rawSku)) || null;
   return null;
 };
 const today = () => new Date().toISOString().slice(0, 10);
@@ -8553,7 +8561,7 @@ const bySkuFavoritesFirst = (a, b) => {
   return String(a.sku || "").localeCompare(String(b.sku || ""), undefined, { numeric: true, sensitivity: "base" });
 };
 
-const skuSizeKey = (sku) => (/^(\d{3})/.exec(String(sku || "")) || [])[1] || null;
+const skuSizeKey = (sku) => (/^(\d{3})/.exec(skuKey(sku)) || [])[1] || null;
 
 /* Product families. Every paint color and finish is its own SKU, because
    each one is counted on its own shelf, but scrolling past nine S3S colors
@@ -8566,7 +8574,7 @@ const skuSizeKey = (sku) => (/^(\d{3})/.exec(String(sku || "")) || [])[1] || nul
 const FAMILY_GROUPS = [["wood", "Raw and sorted boards"], ["milled", "Milled"], ["paint", "Paint"], ["packing", "Packaging"], ["supplies", "Shop supplies"], ["gear", "Safety gear"], ["blades", "Saw blades"], ["onetime", "One-time purchases"], ["service", "Services"]];
 function familyKeyOf(p) {
   if (p.family) return `f:${p.family}`;
-  const sku = String(p.sku || "").trim();
+  const sku = skuKey(p.sku);
   const board = /^(\d{3,4})(N|P|RAW|OG)$/i.exec(sku);
   if (board) return `b:${board[1]}`;
   const coded = /^(.+)-([A-Z]{2,10})$/i.exec(sku);
@@ -8686,7 +8694,8 @@ function ProductPicker({ products, value, onChange, placeholder = "Pick a produc
    came from: same category, steps, box and pallet counts, with the
    square feet worked out from the new size. If that SKU already exists,
    it's just picked. */
-const sizedSku = (sku) => /^([A-Z0-9]+)-(\d{1,2})(\d{2})-([A-Z]{2,4})$/i.exec(String(sku || "").trim());
+// The front part can carry the species code: RW-TNG-548-NAT makes RW-TNG-556-NAT.
+const sizedSku = (sku) => /^((?:[A-Z]{2}-)?[A-Z0-9]+)-(\d{1,2})(\d{2})-([A-Z]{2,4})$/i.exec(String(sku || "").trim());
 const FINISH_NAMES = { NAT: "Natural", BRS: "Brushed", BLK: "Black", WHT: "White", GRY: "Gray", TAN: "Tan", RED: "Red", BLU: "Blue", UMB: "Burnt Umber", PNT: "Painted" };
 function SizeVariantMaker({ base, products, onCreate, onPick }) {
   const m = sizedSku(base.sku);
@@ -8698,7 +8707,7 @@ function SizeVariantMaker({ base, products, onCreate, onPick }) {
   const prefix = m[1].toUpperCase();
   const okSize = /^\d{1,2}$/.test(w) && /^\d{2}$/.test(l);
   const sku = okSize && /^[A-Z]{2,4}$/.test(fin) ? `${prefix}-${w}${l}-${fin}` : "";
-  const existing = sku ? products.find((p) => String(p.sku || "").toUpperCase() === sku) : null;
+  const existing = sku ? products.find((p) => sameSku(p.sku, sku)) : null;
   const make = () => {
     if (!sku) return;
     if (existing) { onPick(existing.id); setOpen(false); return; }
@@ -8762,7 +8771,7 @@ const producesUnits = (product) => !!product && ["wood", "milled"].includes(prod
 // (185RAW borrows 185N's 300) so one unfilled field doesn't break the
 // auto-fill for the whole size family.
 function boardsPerPalletFor(products, sku) {
-  const exact = products.find((p) => p.sku === sku);
+  const exact = products.find((p) => sameSku(p.sku, sku));
   const direct = Number(exact?.boardsPerUnit) || 0;
   if (direct > 0) return direct;
   const size = skuSizeKey(sku);
@@ -8815,7 +8824,7 @@ function NewPurchaseOrderModal({ suppliers, products, editingPO, receivingPO, on
         const costPerBoard = boards > 0 ? (Number(l.cost) || 0) / (boards * copies) : (Number(l.cost) || 0);
         const liveProduct = l.productId ? products.find((p) => p.id === l.productId) : null;
         const item = liveProduct?.sku || l.sizeLabel || "";
-        const isKnownProduct = products.some((p) => p.sku === item);
+        const isKnownProduct = products.some((p) => sameSku(p.sku, item));
         return { key: uid(), item, other: item !== "" && !isKnownProduct, boardCount: l.boardCount ?? "", copies: String(copies), costPerBoard: costPerBoard || "", painted: !!l.painted };
       })
     : [blankLine()];
@@ -8856,7 +8865,7 @@ function NewPurchaseOrderModal({ suppliers, products, editingPO, receivingPO, on
   const applyLine = (key, patch) => setLines((prev) => prev.map((l) => {
     if (l.key !== key) return l;
     const next = { ...l, ...patch };
-    const product = products.find((p) => p.sku === next.item);
+    const product = products.find((p) => sameSku(p.sku, next.item));
 
     const price = vendorPriceFor(supplier, next.item, next.painted);
     const costUntouched = !next.costPerBoard || String(next.costPerBoard) === String(next.autoCost ?? "");
@@ -8917,7 +8926,7 @@ function NewPurchaseOrderModal({ suppliers, products, editingPO, receivingPO, on
   // just raw wood. Physical pallet "units" only make sense for wood
   // board stock though, so those are still the only ones that generate
   // trackable units below; a paint or packing match just bumps on-hand.
-  const matchAnyBySku = (text) => products.find((p) => p.sku === text) || null;
+  const matchAnyBySku = (text) => products.find((p) => sameSku(p.sku, text)) || null;
 
   const buildLinesAndUnits = (poId) => {
     const createdUnits = [];
@@ -9424,7 +9433,7 @@ function lineWidthIn(line, product) {
   if (Number(line.runWidth) > 0) return Math.round(Number(line.runWidth));
   const w = Number(product?.widthIn);
   if (w > 0) return Math.round(w);
-  const sku = String(product?.sku || "");
+  const sku = skuKey(product?.sku);
   let m = /^[A-Z0-9]+-(\d)\d{2}\b/i.exec(sku);
   if (m) return Number(m[1]);
   m = /^1(\d)\d[A-Z]*$/i.exec(sku);
@@ -10123,7 +10132,7 @@ function WalkInPricesTab({ products }) {
     const bySize = new Map();
     products.forEach((p) => {
       if (isArchivedProduct(p)) return;
-      const m = /^(\d{3,4})(N|P|RAW)$/i.exec(String(p.sku || "").trim());
+      const m = /^(\d{3,4})(N|P|RAW)$/i.exec(skuKey(p.sku));
       if (!m || !(boardFeet(p) > 0)) return;
       const grade = m[2].toUpperCase();
       const key = m[1];
@@ -10134,7 +10143,7 @@ function WalkInPricesTab({ products }) {
   }, [products]);
   const milled = WALKIN_MILLED.map((g) => ({
     group: g.group,
-    items: g.items.map(([sku, perSF]) => ({ sku, perSF, product: products.find((p) => p.sku === sku && !isArchivedProduct(p)) })).filter((m) => m.product),
+    items: g.items.map(([sku, perSF]) => ({ sku, perSF, product: products.find((p) => sameSku(p.sku, sku) && !isArchivedProduct(p)) })).filter((m) => m.product),
   })).filter((g) => g.items.length);
 
   // Tap a price, type how many, see the total. Nothing is saved.
@@ -10578,7 +10587,7 @@ function SortingTab({ products, onProductsChange, sortLog, onLogSort, onUpdateSo
     setUnitId(unit.id);
     let matched = unit.productId ? products.find((p) => p.id === unit.productId) : null;
     if (!matched && unit.sizeLabel) {
-      matched = products.find((p) => p.kind === "board" && p.role === "raw" && p.sku === unit.sizeLabel);
+      matched = products.find((p) => p.kind === "board" && p.role === "raw" && sameSku(p.sku, unit.sizeLabel));
     }
     if (matched) setRawProductId(matched.id);
     setRawBoards(String(Number(unit.boardsRemaining) || ""));
@@ -10674,7 +10683,7 @@ function SortingTab({ products, onProductsChange, sortLog, onLogSort, onUpdateSo
               if (unit) {
                 let matched = unit.productId ? products.find((p) => p.id === unit.productId) : null;
                 if (!matched && unit.sizeLabel) {
-                  matched = products.find((p) => p.kind === "board" && p.role === "raw" && p.sku === unit.sizeLabel);
+                  matched = products.find((p) => p.kind === "board" && p.role === "raw" && sameSku(p.sku, unit.sizeLabel));
                 }
                 if (matched) setRawProductId(matched.id);
                 setRawBoards(String(Number(unit.boardsRemaining) || ""));

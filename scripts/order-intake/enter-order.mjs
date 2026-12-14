@@ -326,7 +326,10 @@ export async function enterOrder(order, { dryRun = false } = {}) {
   // Which catalog item each line is, and how many square feet.
   const listings = loadListings();
   const liveProducts = products.filter((p) => p && !p.archived);
-  const productBySku = (sku) => (sku ? liveProducts.find((p) => norm(p.sku) === norm(sku)) || null : null);
+  // Redwood SKUs gained an RW- prefix (Dec 14); Shopify listings may still
+  // carry the old one, so a leading RW- is ignored on both sides.
+  const bare = (s) => norm(s).replace(/^rw-/, "");
+  const productBySku = (sku) => (sku ? liveProducts.find((p) => bare(p.sku) === bare(sku)) || null : null);
   const listingFor = (l) => (listings[channel] || []).find((e) =>
     (e.listingSku && l.sku && norm(e.listingSku) === norm(l.sku))
     || (e.title && norm(e.title) === norm(l.title) && (!e.variant || norm(e.variant) === norm(l.variant))));
