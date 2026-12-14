@@ -7028,8 +7028,23 @@ function InventoryCountEntry({ products, group, onCommit, onClose }) {
   );
 }
 
+/* Which species a wood item is (Ero, Dec 14). SKUs lead with the species
+   code now: DF- Doug fir, MWD- mushroom wood, RW- redwood. Older redwood
+   SKUs have no code, so any other wood or milled item counts as redwood,
+   except cedar. */
+const SPECIES = [["all", "All species"], ["rw", "Redwood"], ["df", "Doug fir"], ["mwd", "Mushroom wood"]];
+function speciesOf(p) {
+  const sku = String(p?.sku || "").trim().toUpperCase();
+  const name = String(p?.name || "");
+  if (/^DF-/.test(sku) || /doug/i.test(sku) || /doug/i.test(name)) return "df";
+  if (/^MWD-/.test(sku) || /mushroom/i.test(name)) return "mwd";
+  if (/cedar/i.test(sku) || /cedar/i.test(name)) return "other";
+  return ["wood", "milled"].includes(p?.category || "wood") ? "rw" : "other";
+}
+
 function InventoryTab({ products, onChange, invLog, activeId, setActiveId, workOrders = [] }) {
   const [group, setGroup] = useState("all");
+  const [species, setSpecies] = useState("all");
   const [pinnedId, setPinnedId] = useState(null);
   const [countSheetOpen, setCountSheetOpen] = useState(false);
   const [countEntryOpen, setCountEntryOpen] = useState(false);
@@ -7100,8 +7115,10 @@ function InventoryTab({ products, onChange, invLog, activeId, setActiveId, workO
 
   const sfEquivalent = (p) => (isShelfStock(p) || isService(p) ? 0 : convertQty(p, p.onHand, canonicalUnitFor(p), "sf"));
   const needsReorder = (p) => Number(p.reorderPoint) > 0 && (Number(p.onHand) || 0) <= Number(p.reorderPoint);
+  const speciesOn = (group === "wood" || group === "milled") && species !== "all";
   const filtered = products
     .filter((p) => (group === "all" ? true : (p.category || "wood") === group))
+    .filter((p) => (speciesOn ? speciesOf(p) === species : true))
     .slice()
     .sort(bySkuFavoritesFirst);
 
@@ -7254,6 +7271,20 @@ function InventoryTab({ products, onChange, invLog, activeId, setActiveId, workO
           </button>
         ))}
       </div>
+      {/* Species, for wood and milled: redwood, Doug fir or mushroom wood. */}
+      {(group === "wood" || group === "milled") && (
+        <div className="flex flex-wrap items-center gap-2 mb-3 pl-3" style={{ borderLeft: `2px solid ${C.kraftDark}` }}>
+          {SPECIES.map(([id, label]) => (
+            <button
+              key={id} onClick={() => setSpecies(id)}
+              className="px-3 py-1 rounded-sm text-xs"
+              style={{ fontFamily: MONO, background: species === id ? C.ink : "transparent", color: species === id ? "#fff" : C.faint, border: `1px solid ${species === id ? C.ink : C.kraftDark}` }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
       <DataTable
         items={filtered} setItems={null} columns={columns}
         onRowClick={(p) => setActiveId(p.id)}
