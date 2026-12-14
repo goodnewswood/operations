@@ -2467,9 +2467,9 @@ function shopQueue(workOrders) {
   }).map((w) => w.id);
 }
 
-/* Kanban view of the shop floor: one column per pipeline stage. Drag a
-   card to another column to move the job along, or up and down inside a
-   column to put jobs in the order they should run. Same board the office
+/* Kanban view of the shop floor: one column per pipeline stage. Tap a
+   card, then use its stage arrows to move the job along and its up/down
+   buttons to change its place in line. Dragging was turned off Dec 14. Same board the office
    side sees, so both halves of the business describe a job the same way.
 
    Cards lead with the job title. The WO number stays on each card as a
@@ -2679,7 +2679,8 @@ function WorkOrderKanban({ ranked = true, queue = [], onReprioritize, workOrders
                     data-wo-card={w.id}
                     data-wo-status={status}
                     title={w.number}
-                    onPointerDown={(e) => startDrag(e, w)}
+                    // No dragging on the board (Ero, Dec 14): too easy to move a
+                    // job by accident. Stage arrows and up/down do it instead.
                     onClick={() => {
                       // The click that ends a drag shouldn't also open the job.
                       if (clickBlocked.current) { clickBlocked.current = false; return; }
@@ -2690,10 +2691,7 @@ function WorkOrderKanban({ ranked = true, queue = [], onReprioritize, workOrders
                     style={{
                       background: selectedId === w.id ? "#fffaf0" : C.paper,
                       border: selectedId === w.id ? `2px solid ${C.ink}` : `1px solid ${urgent ? C.gold : C.kraft}`,
-                      cursor: selectedId === w.id ? "grab" : "pointer",
-                      // The picked-up card takes the finger for dragging;
-                      // every other card lets the page scroll.
-                      touchAction: selectedId === w.id ? "none" : "auto",
+                      cursor: "pointer",
                       opacity: draggedId === w.id ? 0.4 : 1,
                       boxShadow: lineAbove ? `0 -5px 0 -2px ${color}` : lineBelow ? `0 5px 0 -2px ${color}` : "none",
                     }}
@@ -2773,9 +2771,8 @@ function WorkOrderKanban({ ranked = true, queue = [], onReprioritize, workOrders
                                   className="px-2 py-1 rounded-sm" style={{ border: `1px solid ${C.kraftDark}`, opacity: placeOf(w) >= queue.length - 1 ? 0.3 : 1, lineHeight: 0 }}>
                                   <ChevronDown size={14} />
                                 </button>
-                                <span style={{ fontFamily: MONO, fontSize: 10, color: C.faint }}>or drag</span>
                               </span>
-                            ) : <span style={{ fontFamily: MONO, fontSize: 10, color: C.faint }}>drag to move</span>}
+                            ) : <span />}
                             <button type="button" onClick={() => onOpen(w.id)} className="px-2 py-1 rounded-sm text-xs"
                               style={{ fontFamily: MONO, background: C.ink, color: "#fff" }}>Open</button>
                           </div>
