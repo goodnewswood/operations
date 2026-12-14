@@ -7,7 +7,7 @@ import { DeliveryView } from "./DeliveryPage.jsx";
 import { UnitTruck } from "./UnitTruck.jsx";
 import { CustomerView } from "./CustomerPage.jsx";
 import { canHavePortal, customerView, newPortalToken, portalUrl } from "./customerPortal.js";
-import { CARRIERS, carrierLabel, trackingLink, truckLbs, lbsPerSFFor, standardBoardsPerUnit, isDropShip, isOneTimeCustomer, isBlindShip, shipToLines, shipToName, validToken, newDeliveryToken, deliveryUrl, deliveryView, etaMessage } from "./delivery.js";
+import { CARRIERS, carrierLabel, trackingLink, truckLbs, deliveryLoad, lbsPerSFFor, standardBoardsPerUnit, isDropShip, isOneTimeCustomer, isBlindShip, shipToLines, shipToName, validToken, newDeliveryToken, deliveryUrl, deliveryView, etaMessage } from "./delivery.js";
 import {
   Plus, Trash2, ChevronLeft, ChevronUp, ChevronDown, Users, Package, LayoutGrid, Scissors,
   Boxes, MapPin, AlertTriangle, Check, Clock, CircleDot, User, Copy,
@@ -1639,6 +1639,11 @@ const PROCESS_STEPS = [
   { id: "ship", label: "Ship" },
 ];
 const defaultSteps = () => PROCESS_STEPS.reduce((acc, s) => ({ ...acc, [s.id]: false }), {});
+// Loading the truck is clocked like any step, but it's for the whole
+// order, not one line, so it isn't a box to check on each line. Anywhere
+// that lists the kinds of work (hours, logs, reports) uses WORK_STEPS.
+const LOAD_STEP = { id: "load", label: "Load truck" };
+const WORK_STEPS = [...PROCESS_STEPS, LOAD_STEP];
 
 const fmtDuration = (seconds) => {
   const s = Math.max(0, Math.round(Number(seconds) || 0));
@@ -3244,7 +3249,7 @@ function LinePhotos({ photos, onChange }) {
    its own log entry (so per-task rates stay meaningful), but the crew
    only picks crew/job once; App chains straight from one step's form to
    the next instead of dropping back to this screen between them. */
-function StartWorkModal({ wo, products, team, onAddTeamMember, onStart, onClose }) {
+function StartWorkModal({ wo, isRun, products, team, onAddTeamMember, onStart, onClose }) {
   useBackLayer(true, onClose);
   const [crew, setCrew] = useState([]);
   const [screen, setScreen] = useState("who");
@@ -3264,7 +3269,11 @@ function StartWorkModal({ wo, products, team, onAddTeamMember, onStart, onClose 
   });
   const plannedJobs = jobsFor(false);
   const plannedKeys = new Set(plannedJobs.map((j) => j.key));
-  const jobs = showAll ? [...plannedJobs, ...jobsFor(true).filter((j) => !plannedKeys.has(j.key))] : plannedJobs;
+  // Loading the truck is one job for the whole order, offered until
+  // it ships.
+  const loadJob = !isRun && wo.status !== "shipped" && wo.lines?.length ? [{ key: "order:load", line: null, product: null, step: LOAD_STEP, whole: true }] : [];
+  if (loadJob.length) plannedKeys.add("order:load");
+  const jobs = [...(showAll ? [...plannedJobs, ...jobsFor(true).filter((j) => !plannedKeys.has(j.key))] : plannedJobs), ...loadJob];
 
   const toggleJob = (key) => setSelected((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
 
@@ -3277,6 +3286,7 @@ function StartWorkModal({ wo, products, team, onAddTeamMember, onStart, onClose 
       // every step's best-guess "what comes out" is the line's own finished
       // product — right for the last step before Ship, a starting point to
       // correct otherwise, but always something rather than blank.
+      if (job.whole) return { step: job.step.id, crew, workOrderId: wo.id, lineId: "", seedInboundId: "", seedOutboundId: "" };
       const seedInbound = job.step.id === "pack" ? job.product : findRawSource(job.product, products);
       return {
         step: job.step.id, crew, workOrderId: wo.id, lineId: job.line.id,
@@ -3329,7 +3339,7 @@ function StartWorkModal({ wo, products, team, onAddTeamMember, onStart, onClose 
                     >
                       <div style={{ fontWeight: 700 }}>{on ? "✓ " : ""}{job.step.label}</div>
                       <div style={{ fontSize: 12, color: on ? C.kraftDark : C.faint }}>
-                        {job.product?.sku || job.line.desc || "Custom item"}{plannedKeys.has(job.key) ? "" : " · not on the plan"}
+                        {job.whole ? "Whole order" : job.product?.sku || job.line.desc || "Custom item"}{plannedKeys.has(job.key) ? "" : " · not on the plan"}
                       </div>
                     </button>
                   );
@@ -3547,6 +3557,11 @@ function WorkSessionBar({ session, onStartClick, canStart = true }) {
             {x.running ? "●" : "❚❚"} {fmtDuration(x.wallSec)}
           </span>
           <span style={{ fontSize: 13, fontWeight: 700 }}>{sessionJobsLabel(x.clock)}{x.crew.length ? ` · ${x.crew.join(" + ")}` : ""}</span>
+          {/* Breaks and lunch: pause keeps the clock on the order without
+              counting, and nothing gets logged until the job's done. */}
+          {x.running
+            ? <Btn onClick={x.pause}><Pause size={13} /> Pause</Btn>
+            : <Btn kind="moss" onClick={x.resume}><Play size={13} /> Resume</Btn>}
           <Btn kind="primary" onClick={x.stop}><Square size={13} /> Stop and log</Btn>
         </div>
       ))}
@@ -3600,7 +3615,7 @@ function WorkPanel({ target, kind, session, goals, sortLog, runs, workOrders, on
   const pct = estSec > 0 ? actual / estSec : 0;
   const over = estSec > 0 && actual > estSec;
 
-  const stepIds = PROCESS_STEPS.map((s) => s.id).filter((id) => est.rows.some((r) => r.step === id) || loggedBy[id]);
+  const stepIds = WORK_STEPS.map((s) => s.id).filter((id) => est.rows.some((r) => r.step === id) || loggedBy[id]);
   const cell = { padding: "4px 6px", fontFamily: MONO, fontSize: 11.5, textAlign: "right" };
 
   return (
@@ -3981,7 +3996,7 @@ function foldHistory(list, entries) {
 const historyText = (h) => (h.from !== undefined ? `${h.label}: ${h.from || "blank"} → ${h.to || "blank"}` : h.label);
 
 function workLogText(e) {
-  const step = PROCESS_STEPS.find((s) => s.id === (e.step || "sorting"))?.label || e.step;
+  const step = stepLabel(e.step || "sorting");
   const secs = Number(e.seconds) || 0;
   const boards = Number(e.inboundBoards ?? e.rawBoards) || 0;
   return [
@@ -8128,26 +8143,26 @@ function useTruckSetting() {
 
 function BOLModal({ wo, customer, products, onSave, onClose }) {
   useBackLayer(true, onClose);
-  const totalSF = (wo.lines || []).reduce((sum, l) => sum + (Number(l.qtySF) || 0), 0);
-  const estimatedPallets = (wo.lines || []).reduce((sum, l) => {
-    const product = products.find((p) => p.id === l.productId);
-    if (!product || !unitsFor(product).includes("pallet")) return sum;
-    return sum + convertQty(product, Number(l.qtySF) || 0, "sf", "pallet");
-  }, 0);
+  // What's on the load comes from the units built on the order (the truck
+  // at the top of it), or the plan for lines with none built yet. That's
+  // the same list the driver's page shows. Weight is board feet times the
+  // truck's pounds per board foot (Purchasing's setting, pallet included).
   // A pallet count or weight typed here stays with the work order, so the
-  // BOL reprints the same instead of going back to the estimate. The
-  // estimate only knows lines sold by the unit, so loose stock like fir
-  // or mushroom board comes up short until someone types the real count.
+  // BOL reprints the same instead of going back to the estimate.
   const saved = wo.bol || {};
-  const [pallets, setPallets] = useState(saved.pallets ? String(saved.pallets) : (estimatedPallets > 0 ? String(Math.ceil(estimatedPallets)) : ""));
-  // Board feet times the truck's pounds per board foot (Purchasing's
-  // setting, pallet included), so it matches how the trucks are loaded.
   const truck = useTruckSetting();
-  const woodLbs = truckLbs(wo.lines, products, truck);
-  const estWeight = () => String(Math.round(woodLbs / 10) * 10);
+  const load = deliveryLoad({ ...wo, bol: null }, products, truck);
+  const woodLbs = load.estWeight || 0;
+  const [pallets, setPallets] = useState(saved.pallets ? String(saved.pallets) : (load.units > 0 ? String(load.units) : ""));
+  const estWeight = () => (woodLbs ? String(woodLbs) : "");
   const [weight, setWeight] = useState(saved.weight ? String(saved.weight) : estWeight());
   // The truck setting arrives a moment after the form opens.
   useEffect(() => { if (!saved.weight) setWeight(estWeight()); }, [woodLbs]);
+  // A typed total no longer matches the line by line estimate, so the
+  // lines then go without a weight of their own.
+  const lineWeights = !saved.weight || Number(saved.weight) === woodLbs;
+  const typedPallets = saved.pallets && Number(saved.pallets) !== load.units;
+  const nf = (n) => Number(n).toLocaleString();
   const [date, setDate] = useState(today());
   const [carrier, setCarrier] = useState(wo.shipVia || "");
   const bolNumber = `BOL-${wo.number}`;
@@ -8228,15 +8243,28 @@ function BOLModal({ wo, customer, products, onSave, onClose }) {
               </tr>
             </thead>
             <tbody>
+              {load.lines.length ? load.lines.map((l) => (
+                <tr key={l.id}>
+                  <td style={{ border: "1px solid #999", padding: 8 }}>{typedPallets ? "" : l.units || "—"}</td>
+                  <td style={{ border: "1px solid #999", padding: 8 }}>
+                    {[l.sku, l.name].filter(Boolean).join(" · ")}
+                    <div style={{ fontSize: 11, color: "#555" }}>
+                      {nf(l.boards)} boards{l.short ? `, ${l.short} short unit${l.short === 1 ? "" : "s"}` : ""}
+                    </div>
+                  </td>
+                  <td style={{ border: "1px solid #999", padding: 8, textAlign: "right" }}>{lineWeights && l.lbs ? nf(l.lbs) : ""}</td>
+                </tr>
+              )) : (
+                <tr>
+                  <td style={{ border: "1px solid #999", padding: 8 }}>{pallets || "—"}</td>
+                  <td style={{ border: "1px solid #999", padding: 8 }}>Wood</td>
+                  <td style={{ border: "1px solid #999", padding: 8, textAlign: "right" }}>{weight || "—"}</td>
+                </tr>
+              )}
               <tr>
-                <td style={{ border: "1px solid #999", padding: 8 }}>{pallets || "—"}</td>
-                <td style={{ border: "1px solid #999", padding: 8 }}>Wood</td>
-                <td style={{ border: "1px solid #999", padding: 8, textAlign: "right" }}>{weight || "—"}</td>
-              </tr>
-              <tr>
-                <td style={{ border: "1px solid #999", padding: 8 }}></td>
-                <td style={{ border: "1px solid #999", padding: 8, textAlign: "right", fontWeight: 700 }}>Total</td>
-                <td style={{ border: "1px solid #999", padding: 8, textAlign: "right", fontWeight: 700 }}>{weight || "—"} lbs</td>
+                <td style={{ border: "1px solid #999", padding: 8, fontWeight: 700 }}>{pallets || "—"}</td>
+                <td style={{ border: "1px solid #999", padding: 8, textAlign: "right", fontWeight: 700 }}>Total{load.boards ? ` (${nf(load.boards)} boards)` : ""}</td>
+                <td style={{ border: "1px solid #999", padding: 8, textAlign: "right", fontWeight: 700 }}>{weight ? nf(weight) : "—"} lbs</td>
               </tr>
             </tbody>
           </table>
@@ -9369,7 +9397,7 @@ function ReceivingTab({ suppliers, purchaseOrders, onPOChange, units, onUnitsCha
    Ship stay with the order, since those are per customer. Finishing a
    run marks that step done on every line in it. Work on a run is logged with the same Start / Stop as an
    order, and its hours are shared out to each order by square feet. */
-const stepLabel = (id) => PROCESS_STEPS.find((s) => s.id === id)?.label || id;
+const stepLabel = (id) => WORK_STEPS.find((s) => s.id === id)?.label || id;
 const RUN_STEPS = PROCESS_STEPS.filter((s) => s.id !== "pack" && s.id !== "ship");
 // How each machine's run is grouped, the way the shop sets it up: the gang
 // rip runs every order of one width in a day, the paint machine every
@@ -9661,7 +9689,7 @@ function RunDetail({ run, onChange, onDelete, onBack, workOrders, products, cand
 
       {startOpen && (
         <StartWorkModal
-          wo={asOrder} products={products} team={team} onAddTeamMember={onAddTeamMember}
+          wo={asOrder} isRun products={products} team={team} onAddTeamMember={onAddTeamMember}
           onClose={() => setStartOpen(false)}
           onStart={(jobs) => { setStartOpen(false); session.start(jobs); }}
         />
@@ -9671,7 +9699,7 @@ function RunDetail({ run, onChange, onDelete, onBack, workOrders, products, cand
 }
 
 // The board count form, full screen over whatever tab you're on.
-function LogOverlay({ job, queued, onClose, onTimeOnly, children }) {
+function LogOverlay({ job, queued, onClose, onTimeOnly, onBackToClock, children }) {
   useBackLayer(true, onClose);
   const [secs, setSecs] = useState(Number(job.seconds) || 0);
   const [editing, setEditing] = useState(false);
@@ -9689,6 +9717,12 @@ function LogOverlay({ job, queued, onClose, onTimeOnly, children }) {
           </div>
           <CloseBtn onClose={onClose} />
         </div>
+        {job.fromClock && onBackToClock && (
+          <div className="rounded-sm p-3 mb-3 flex items-center justify-between gap-2 flex-wrap" style={{ background: C.panel, border: `1px solid ${C.kraft}` }}>
+            <div className="text-sm">Not done yet? Put it back on the clock, paused, and log it later.</div>
+            <Btn onClick={onBackToClock}><Pause size={13} /> Back on the clock</Btn>
+          </div>
+        )}
         {/* Counting boards is optional. The time still counts toward the
             order and the crew's hours; stock just doesn't move. */}
         {job.fromClock && onTimeOnly && (
@@ -9708,7 +9742,7 @@ function LogOverlay({ job, queued, onClose, onTimeOnly, children }) {
                 <Btn onClick={() => setEditing(true)}><Clock size={13} /> Edit time</Btn>
               </div>
             )}
-            <div className="mt-3 text-xs" style={{ color: C.faint }}>Or count the boards below if this batch moved stock.</div>
+            {job.step !== "load" && <div className="mt-3 text-xs" style={{ color: C.faint }}>Or count the boards below if this batch moved stock.</div>}
           </div>
         )}
         {children}
@@ -9800,7 +9834,7 @@ function WorkLogView({ sortLog, products, workOrders, team, formerCrew = [], onA
         <Field label="Step" w={130}>
           <select style={sel} value={step} onChange={(e) => setStep(e.target.value)}>
             <option value="">All steps</option>
-            {PROCESS_STEPS.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
+            {WORK_STEPS.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
           </select>
         </Field>
       </div>
@@ -9873,7 +9907,7 @@ function AddWorkModal({ team, onAddTeamMember, workOrders, onSave, onClose }) {
         <Field label="Step" required>
           <select style={{ ...inputStyle, marginTop: 6 }} value={step} onChange={(e) => setStep(e.target.value)}>
             <option value="">Pick a step</option>
-            {PROCESS_STEPS.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
+            {WORK_STEPS.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
           </select>
         </Field>
         <Field label="Work order">
@@ -13506,7 +13540,7 @@ function ReportsTab({ sortLog, shifts, products, units, purchaseOrders, supplier
 
   // Work-log rows for the current range and work type.
   const logRows = (sortLog || []).filter((e) => inRange(e.date) && (step === "all" || logStep(e) === step));
-  const stepName = (id) => PROCESS_STEPS.find((p) => p.id === id)?.label || id;
+  const stepName = stepLabel;
 
   const copyTSV = (head, rows) => {
     const text = [head.join("\t"), ...rows.map((r) => r.map((c) => (typeof c === "object" ? "" : String(c))).join("\t"))].join("\n");
@@ -13515,7 +13549,7 @@ function ReportsTab({ sortLog, shifts, products, units, purchaseOrders, supplier
 
   /* ---- 1. Throughput by step ---- */
   const Throughput = () => {
-    const steps = step === "all" ? PROCESS_STEPS.map((p) => p.id) : [step];
+    const steps = step === "all" ? WORK_STEPS.map((p) => p.id) : [step];
     const rows = steps.map((id) => {
       const rs = logRows.filter((e) => logStep(e) === id && Number(e.seconds) > 0 && !e.timeOnly);
       const boards = rs.reduce((s, e) => s + logBoardsIn(e), 0);
@@ -13805,7 +13839,7 @@ function ReportsTab({ sortLog, shifts, products, units, purchaseOrders, supplier
             TYPE OF WORK {!def?.stepFilter && <span style={{ color: C.kraftDark }}>· not used by this report</span>}
           </div>
           <div className="flex flex-wrap gap-1.5" style={{ opacity: def?.stepFilter ? 1 : 0.4 }}>
-            {[["all", "All work"], ...PROCESS_STEPS.map((p) => [p.id, p.label])].map(([id, label]) => (
+            {[["all", "All work"], ...WORK_STEPS.map((p) => [p.id, p.label])].map(([id, label]) => (
               <button
                 key={id} onClick={() => setStep(id)} disabled={!def?.stepFilter}
                 className="px-2.5 py-1 rounded-sm text-xs"
@@ -14305,6 +14339,26 @@ export default function App() {
     setWorkQueue(rest);
   };
   const closeLog = () => { setLogJob(null); setWorkQueue([]); setJumpToUnitId(null); };
+
+  // Stopped too soon: the jobs go back on their order's (or run's) clock,
+  // paused with the time they had, and nothing is logged. Resume picks
+  // it up from there.
+  const backToClock = () => {
+    if (!logJob?.fromClock) return;
+    const jobs = [logJob, ...workQueue];
+    const clock = {
+      id: uid(), runningSince: "", crew: logJob.crew || [],
+      wallSec: jobs.reduce((a, j) => a + (Number(j.seconds) || 0), 0),
+      jobs: jobs.map((j) => ({ step: j.step, lineId: j.lineId || "", seedInboundId: j.seedInboundId || "", seedOutboundId: j.seedOutboundId || "" })),
+    };
+    const add = (t) => ({ ...t, clocks: [...(Array.isArray(t.clocks) ? t.clocks : []), clock] });
+    if (logJob.runId) setRuns(runs.map((r) => (r.id === logJob.runId ? add(r) : r)));
+    else if (logJob.workOrderId) {
+      setWorkOrders(workOrders.map((w) => (w.id === logJob.workOrderId ? add(w) : w)));
+      logWOEvent(logJob.workOrderId, `Put ${sessionJobsLabel(clock)} back on the clock, paused at ${fmtDuration(clock.wallSec)}`);
+    }
+    closeLog();
+  };
 
   // Time without a board count: it counts toward the order's hours, the
   // step and the crew, and leaves inventory alone.
@@ -15368,7 +15422,7 @@ export default function App() {
         )}
 
         {logJob && (
-          <LogOverlay job={logJob} queued={workQueue} onClose={closeLog} onTimeOnly={logTimeOnly}>
+          <LogOverlay job={logJob} queued={workQueue} onClose={closeLog} onTimeOnly={logTimeOnly} onBackToClock={backToClock}>
             {(() => {
               const formProps = {
                 products, onProductsChange: (v) => setProductsLogged(v, { reason: "work", by: whoWorking }),
@@ -15384,6 +15438,9 @@ export default function App() {
               };
               if (logJob.step === "sorting") return <SortingTab key={logJob.nonce} {...formProps} units={units} onUnitsChange={setUnits} jumpToUnitId={jumpToUnitId} purchaseOrders={purchaseOrders} />;
               if (logJob.step === "ship") return <ShipLogTab key={logJob.nonce} {...formProps} />;
+              // Loading moves no stock, so there's nothing to count: the
+              // time above is the whole log.
+              if (logJob.step === "load") return null;
               return <ProcessLogTab key={logJob.nonce} {...formProps} step={logJob.step} />;
             })()}
           </LogOverlay>

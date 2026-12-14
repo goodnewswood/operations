@@ -139,22 +139,27 @@ export function deliveryLoad(wo, products, truck) {
     const units = fromUnits ? built.length : bpu > 0 ? Math.max(1, Math.round(plannedBoards / bpu)) : 0;
     // A unit with fewer boards than a full one is a short unit.
     const short = fromUnits && bpu > 0 ? built.filter((u) => (Number(u.boards) || bpu) < bpu).length : 0;
+    // Weight goes by what's actually on the truck: once units are built,
+    // the planned weight scaled to the boards in them.
+    const planLbs = truckLbs([line], products, truck);
+    const lbs = fromUnits && plannedBoards > 0 ? planLbs * (boards / plannedBoards) : planLbs;
     return {
       id: line.id,
       sku: product?.sku || "",
       name: product?.name || line.desc || "Custom item",
-      units, short, boards, fromUnits,
+      units, short, boards, fromUnits, lbs: Math.round(lbs / 10) * 10,
     };
   }).filter(Boolean);
   const units = lines.reduce((s, l) => s + l.units, 0);
-  const estLbs = truckLbs(wo.lines, products, truck);
+  const estLbs = lines.reduce((s, l) => s + l.lbs, 0);
   return {
     lines,
     units,
     boards: lines.reduce((s, l) => s + l.boards, 0),
     // What was typed on the bill of lading wins over the estimate.
     pallets: Number(wo.bol?.pallets) || units || null,
-    weight: Number(wo.bol?.weight) || (estLbs > 0 ? Math.round(estLbs / 10) * 10 : null),
+    weight: Number(wo.bol?.weight) || (estLbs > 0 ? estLbs : null),
+    estWeight: estLbs > 0 ? estLbs : null,
   };
 }
 
