@@ -3171,7 +3171,7 @@ function PhotoViewer({ photos, index, onIndex, onClose }) {
 // A line's reference photos, in their own box so they're seen at a glance
 // instead of hiding inside the collapsed spec. With none yet it's just a
 // small add button, so it doesn't add noise to every line.
-function LinePhotos({ photos, onChange }) {
+function LinePhotos({ photos, onChange, title = "Reference photos", addLabel = "Add reference photo", removeText = "Remove this reference photo from the line?", by = "", hint = "" }) {
   const [viewing, setViewing] = useState(-1);
   const [busy, setBusy] = useState(0);
   const add = async (e) => {
@@ -3180,7 +3180,7 @@ function LinePhotos({ photos, onChange }) {
     if (!files.length) return;
     setBusy(files.length);
     try {
-      const added = await Promise.all(files.map(photoFromFile));
+      const added = (await Promise.all(files.map(photoFromFile))).map((ph) => (by ? { ...ph, by } : ph));
       onChange([...(photos || []), ...added]);
     } catch {
       window.alert("Couldn't read that photo. Try another one.");
@@ -3189,7 +3189,7 @@ function LinePhotos({ photos, onChange }) {
     }
   };
   const remove = (id) => {
-    if (window.confirm("Remove this reference photo from the line?")) onChange(photos.filter((x) => x.id !== id));
+    if (window.confirm(removeText)) onChange(photos.filter((x) => x.id !== id));
   };
   const addTile = (small) => (
     <label
@@ -3197,9 +3197,9 @@ function LinePhotos({ photos, onChange }) {
       style={small
         ? { padding: "4px 10px", border: `1px dashed ${C.kraftDark}`, color: C.faint, fontSize: 12, fontWeight: 700 }
         : { width: 76, height: 76, border: `1px dashed ${C.kraftDark}`, color: C.faint }}
-      title="Add a reference photo"
+      title={addLabel}
     >
-      <Camera size={small ? 14 : 20} />{small && (busy ? `Uploading ${busy}…` : "Add reference photo")}
+      <Camera size={small ? 14 : 20} />{small && (busy ? `Uploading ${busy}…` : addLabel)}
       <input type="file" accept="image/*" multiple hidden onChange={add} disabled={!!busy} />
     </label>
   );
@@ -3208,7 +3208,7 @@ function LinePhotos({ photos, onChange }) {
   return (
     <div className="mt-2 rounded-sm p-2" style={{ background: "#fff", border: `1px solid ${C.kraftDark}` }}>
       <div className="flex items-center gap-1.5 mb-1.5" style={{ fontWeight: 700, fontSize: 12, color: C.ink }}>
-        <Camera size={13} /> Reference photos
+        <Camera size={13} /> {title}
         <span style={{ fontWeight: 400, color: C.faint }}>· tap to enlarge</span>
       </div>
       <div className="flex flex-wrap gap-2">
@@ -3231,6 +3231,7 @@ function LinePhotos({ photos, onChange }) {
           <div className="flex items-center justify-center rounded-sm" style={{ width: 76, height: 76, border: `1px dashed ${C.kraftDark}`, color: C.faint, fontSize: 11 }}>Uploading…</div>
         ) : addTile(false)}
       </div>
+      {hint && <div className="mt-1.5 text-xs" style={{ color: C.faint }}>{hint}</div>}
       {viewing >= 0 && <PhotoViewer photos={photos} index={viewing} onIndex={setViewing} onClose={() => setViewing(-1)} />}
     </div>
   );
@@ -3884,6 +3885,11 @@ function describeWOChanges(a, b, { customers, products, statusLabel }) {
       else if (was.status !== x.status) event(`ship:${x.id}:st`, `Tracking ${tag(x)}: ${(TRACK_STATUS[x.status] || TRACK_STATUS.UNKNOWN).label}`);
     }
     for (const x of sa) if (!sb.find((y) => y.id === x.id)) event(`ship:${x.id}`, `Removed tracking ${tag(x)}`);
+  }
+  {
+    const la = (a.loadPhotos || []).length, lb = (b.loadPhotos || []).length;
+    if (lb > la) event("loadPhotos", `Added ${lb - la === 1 ? "a photo" : `${lb - la} photos`} of the load`);
+    else if (lb < la) event("loadPhotos", "Removed a photo of the load");
   }
 
   // The work clock's start, stop and cancel are logged as events by the
@@ -5686,6 +5692,17 @@ function WorkOrderDetail({ me, onCreateProduct, wo, customers, products, goals, 
       <WorkPanel target={wo} kind="wo" session={session} goals={goals} sortLog={sortLog} runs={runs} workOrders={workOrders} onStartClick={() => setStartWorkOpen(true)} canStart={ACTIVE_WO_STATUSES.includes(wo.status)} />
 
       <ShippingPanel wo={wo} customer={customer} products={products} onChange={onChange} />
+      {/* Pictures of the load on the truck or the pallets ready to go: proof
+          of how it left, if a customer says something arrived damaged or
+          short. */}
+      <div className="rounded-sm px-3 pb-3 pt-1 mb-3" style={{ background: C.panel, border: `1px solid ${C.kraftDark}` }}>
+        <LinePhotos
+          photos={wo.loadPhotos || []} onChange={(v) => update({ loadPhotos: v })} by={me || whoWorking || ""}
+          title="Photos of the load" addLabel="Add a photo of the load"
+          removeText="Remove this photo of the load?"
+          hint="Before it ships or as it's loaded: the pallets, the straps, the truck. Proof of how it left."
+        />
+      </div>
 
       <div className="flex gap-2 mb-8 flex-wrap">
         <Btn kind="primary" onClick={() => setWoPrintOpen(true)}><Printer size={14} /> Print Work Order</Btn>
