@@ -11,7 +11,7 @@ import { CARRIERS, carrierLabel, trackingLink, truckLbs, deliveryLoad, lbsPerSFF
 import {
   Plus, Trash2, ChevronLeft, ChevronUp, ChevronDown, Users, Package, LayoutGrid, Scissors,
   Boxes, MapPin, AlertTriangle, Check, Clock, CircleDot, User, Copy,
-  Ruler, Palette, StickyNote, ClipboardList, Truck, RefreshCw,
+  Ruler, Palette, StickyNote, ClipboardList, Truck, Car, RefreshCw,
   Play, Pause, Square, Timer, CalendarDays, Tag, QrCode, Printer,
   FileText, X, Search, Pencil, Star, Settings, Menu, ExternalLink,
   Archive, RotateCcw, GripVertical, Mail, Camera, ChevronRight, ListChecks, ShoppingCart, Wrench, BookOpen
@@ -85,6 +85,7 @@ const KEY = {
   haul: "gnws-shared-haul-v1", // Trucks & dumps: what we owe Ero and Buck
   equipment: "gnws-shared-equipment-v1", // Vehicles & equipment: each one, its service log, problems and schedule
   sops: "gnws-shared-sops-v1", // SOPs: sections and the procedures in them
+  drives: "gnws-shared-drives-v1", // Driving for work: miles and hours we pay people back for
   // GNWS Office owns these. Ops loads them only so a work order edit can
   // carry its dates and customer up to them (see carryWorkOrderUp).
   quotes: "gnws-shared-quotes-v1",
@@ -11434,11 +11435,26 @@ const shiftBreakSeconds = (shift, now) =>
 
 // Paid seconds = wall time on the clock minus break time. An open shift
 // counts up to `now` so the running total ticks live.
+// Lunch: 30 minutes come off any shift over 5 hours once it's clocked
+// out. Breaks already logged on the shift count toward it, so someone who
+// tapped Start break for lunch isn't docked twice. Only shifts marked
+// autoLunch (everything clocked in since this started) get it, so weeks
+// already paid don't change. The timesheet can turn it off for a shift
+// someone worked straight through.
+const LUNCH_SEC = 30 * 60;
+const LUNCH_AFTER_SEC = 5 * 3600;
+const shiftLunchSeconds = (shift, now = Date.now()) => {
+  if (!shift.autoLunch || shift.noLunch || !shift.clockIn || !shift.clockOut) return 0;
+  const brk = shiftBreakSeconds(shift, now);
+  const worked = (new Date(shift.clockOut).getTime() - new Date(shift.clockIn).getTime()) / 1000 - brk;
+  if (worked <= LUNCH_AFTER_SEC) return 0;
+  return Math.max(0, LUNCH_SEC - brk);
+};
 const shiftSeconds = (shift, now = Date.now()) => {
   if (!shift.clockIn) return 0;
   const start = new Date(shift.clockIn).getTime();
   const end = shift.clockOut ? new Date(shift.clockOut).getTime() : now;
-  return Math.max(0, (end - start) / 1000 - shiftBreakSeconds(shift, now));
+  return Math.max(0, (end - start) / 1000 - shiftBreakSeconds(shift, now) - shiftLunchSeconds(shift, now));
 };
 
 const openBreak = (shift) => (shift.breaks || []).find((b) => b.start && !b.end) || null;
@@ -12010,7 +12026,7 @@ function ScheduleTab({ schedule, onChange, team, workOrders, me, onOpenWO }) {
   );
 }
 
-function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAddTeamMember, runGrouped, haul, onHaulChange, sortLog, workOrders, onUpdateSort, onPatchSort, onOpenWO, me }) {
+function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAddTeamMember, runGrouped, haul, onHaulChange, drives, onDrivesChange, sortLog, workOrders, onUpdateSort, onPatchSort, onOpenWO, me }) {
   const [view, setView] = useState("clock");
   const [day, setDay] = useState(today());
   const [editingId, setEditingId] = useState(null);
@@ -12023,7 +12039,7 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
   const clockIn = () => {
     if (!whoWorking || mineOpen) return;
     onChange([
-      { id: uid(), person: whoWorking, clockIn: new Date().toISOString(), clockOut: null, breaks: [], note: "" },
+      { id: uid(), person: whoWorking, clockIn: new Date().toISOString(), clockOut: null, breaks: [], note: "", autoLunch: true },
       ...shifts,
     ]);
   };
@@ -12033,6 +12049,19 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
     onChange(shifts.map((s) => (s.id === mineOpen.id
       ? { ...s, clockOut: stamp, breaks: (s.breaks || []).map((b) => (b.end ? b : { ...b, end: stamp })) }
       : s)));
+    setDayCheck(true);
+  };
+
+  /* Each person's own check of their day, right after they clock out:
+     their clock times, lunch, and what they logged. Looks right, or say
+     what's off for the shift lead. Saved on the day's shifts (selfOk,
+     selfIssue), and shown to the lead on End of day. */
+  const [dayCheck, setDayCheck] = useState(false);
+  const [issue, setIssue] = useState(null); // text while saying what's off
+  const markMyDay = (patch) => {
+    const ids = shifts.filter((s) => s.person === whoWorking && s.clockIn && localDay(s.clockIn) === localDay(new Date().toISOString()) && s.clockOut).map((s) => s.id);
+    onChange(shifts.map((s) => (ids.includes(s.id) ? { ...s, ...patch, selfAt: new Date().toISOString() } : s)));
+    setDayCheck(false); setIssue(null);
   };
   const toggleBreak = () => {
     if (!mineOpen) return;
@@ -12055,10 +12084,94 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
     const end = new Date(`${forDay}T16:00:00`);
     const s = {
       id: uid(), person, clockIn: start.toISOString(), clockOut: end.toISOString(),
-      breaks: [], note: "", edited: true, manual: true,
+      breaks: [], note: "", edited: true, manual: true, autoLunch: true,
     };
     onChange([s, ...shifts]);
     setEditingId(s.id);
+  };
+
+  /* ---- My day: the check after clocking out ---- */
+  const DayCheck = () => {
+    const d = localDay(new Date().toISOString());
+    const mine = shifts.filter((s) => s.person === whoWorking && s.clockIn && localDay(s.clockIn) === d && s.clockOut)
+      .sort((a, b) => new Date(a.clockIn) - new Date(b.clockIn));
+    if (!mine.length) return null;
+    const ok = mine.every((s) => s.selfOk);
+    const flagged = mine.find((s) => s.selfIssue);
+    // Already answered: a small line, with a way to look again.
+    if ((ok || flagged) && !dayCheck) {
+      return (
+        <div className="rounded-sm px-4 py-3 mb-4 flex items-center justify-between gap-2 flex-wrap text-sm" style={{ background: ok ? "#E3EEDC" : "#FBEFEA", border: `1px solid ${ok ? C.moss : C.redwood}` }}>
+          <span style={{ fontWeight: 700, color: ok ? C.moss : C.redwood }}>
+            {ok ? <><Check size={13} className="inline" /> You said today looks right.</> : `You told the lead: "${flagged.selfIssue}"`}
+          </span>
+          <button className="underline text-xs" onClick={() => setDayCheck(true)}>Look again</button>
+        </div>
+      );
+    }
+    const totalSec = mine.reduce((a, s) => a + shiftSeconds(s, now), 0);
+    const lunchSec = mine.reduce((a, s) => a + shiftLunchSeconds(s, now), 0);
+    const brkSec = mine.reduce((a, s) => a + shiftBreakSeconds(s, now), 0);
+    const crewOf = (e) => (e.crew?.length ? e.crew : (e.by || "").split(" + ").filter(Boolean));
+    const myWork = (sortLog || []).filter((e) => (e.startedAt ? localDay(e.startedAt) : e.date) === d && crewOf(e).includes(whoWorking) && Number(e.seconds) > 0);
+    const woNum = (e) => (workOrders || []).find((w) => w.id === e.workOrderId)?.number || e.workOrderNumber || (e.runNumber ? `Run ${e.runNumber}` : "");
+    const myDrives = driveTrips(drives).filter((e) => e.person === whoWorking && e.date === d);
+    const row = { display: "flex", justifyContent: "space-between", gap: 8, padding: "6px 0", borderTop: `1px solid ${C.kraft}` };
+    return (
+      <div className="rounded-sm p-4 mb-4" style={{ background: C.panel, border: `2px solid ${C.moss}` }}>
+        <div style={{ fontWeight: 800, fontSize: 16 }}>Does today look right, {whoWorking}?</div>
+        <div className="text-xs mb-2" style={{ color: C.faint }}>Check your hours before you go. This is what you get paid on.</div>
+        <div className="text-sm">
+          {mine.map((s) => (
+            <div key={s.id} style={row}>
+              <span>Clocked in {fmtClock(s.clockIn)}, out {fmtClock(s.clockOut)}</span>
+              <span style={{ fontFamily: MONO }}>{fmtDuration(shiftSeconds(s, now) + shiftLunchSeconds(s, now)).slice(0, 5)}</span>
+            </div>
+          ))}
+          {brkSec > 0 && <div style={row}><span>Breaks you logged</span><span style={{ fontFamily: MONO }}>{fmtDuration(brkSec).slice(0, 5)} off</span></div>}
+          {lunchSec > 0 && <div style={row}><span>Lunch</span><span style={{ fontFamily: MONO }}>{fmtDuration(lunchSec).slice(0, 5)} off</span></div>}
+          <div style={{ ...row, fontWeight: 800 }}><span>Paid hours</span><span style={{ fontFamily: MONO }}>{hoursDecimal(totalSec).toFixed(2)}h</span></div>
+          {myWork.length > 0 && (
+            <div className="mt-2">
+              <div style={{ fontFamily: MONO, fontSize: 11, color: C.faint }}>WORK YOU LOGGED</div>
+              {myWork.map((e) => (
+                <div key={e.id} style={{ ...row, borderTop: "none", padding: "2px 0" }}>
+                  <span>{stepLabel(logStep(e))}{woNum(e) ? ` · ${woNum(e)}` : ""}</span>
+                  <span style={{ fontFamily: MONO }}>{fmtDuration(Number(e.seconds) || 0).slice(0, 5)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          {myDrives.length > 0 && (
+            <div className="mt-2">
+              <div style={{ fontFamily: MONO, fontSize: 11, color: C.faint }}>DRIVING TO PAY YOU BACK</div>
+              {myDrives.map((e) => (
+                <div key={e.id} style={{ ...row, borderTop: "none", padding: "2px 0" }}>
+                  <span>{driveText(e)}{e.note ? ` · ${e.note}` : ""}</span>
+                  <span style={{ fontFamily: MONO }}>{money(e.amount)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+        {issue === null ? (
+          <div className="mt-3 flex gap-2 flex-wrap">
+            <Btn kind="moss" big onClick={() => markMyDay({ selfOk: true, selfIssue: "" })}><Check size={16} /> Looks right</Btn>
+            <Btn onClick={() => setIssue("")}><AlertTriangle size={13} /> Something's off</Btn>
+          </div>
+        ) : (
+          <div className="mt-3">
+            <Field label="What's off? The shift lead will see this and fix it.">
+              <input autoFocus style={inputStyle} value={issue} placeholder="I forgot to clock out for lunch, I came in at 7…" onChange={(e) => setIssue(e.target.value)} />
+            </Field>
+            <div className="mt-2 flex gap-2">
+              <Btn onClick={() => setIssue(null)}>Back</Btn>
+              <Btn kind="primary" disabled={!issue.trim()} onClick={() => markMyDay({ selfOk: false, selfIssue: issue.trim() })}>Send to the lead</Btn>
+            </div>
+          </div>
+        )}
+      </div>
+    );
   };
 
   /* ---- Clock view: the crew-facing screen ---- */
@@ -12092,6 +12205,9 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
                     ? `since ${fmtClock(mineOpen.clockIn)}${todaySec > shiftSeconds(mineOpen, now) ? ` · ${fmtDuration(todaySec)} today` : ""}`
                     : todaySec > 0 ? "logged today" : "nothing logged today"}
                 </div>
+                {mineOpen && mineOpen.autoLunch && !mineOpen.noLunch && shiftSeconds(mineOpen, now) > LUNCH_AFTER_SEC && shiftBreakSeconds(mineOpen, now) < LUNCH_SEC && (
+                  <div className="mt-1 text-xs" style={{ color: C.gold }}>30 min for lunch comes off when you clock out.</div>
+                )}
               </div>
 
               <div className="flex flex-col gap-2">
@@ -12125,6 +12241,8 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
             </>
           )}
         </div>
+
+        {whoWorking && !mineOpen && DayCheck()}
 
         <div className="rounded-sm p-4 mb-4" style={{ background: C.panel, border: `1px solid ${C.kraftDark}` }}>
           <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 8 }}>
@@ -12231,6 +12349,7 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
                         <div style={{ fontFamily: MONO, fontSize: 13 }}>
                           {fmtClock(s.clockIn)} – {s.clockOut ? fmtClock(s.clockOut) : <span style={{ color: C.moss }}>on the clock</span>}
                           {brSec > 0 && <span style={{ color: C.faint }}> · {fmtDuration(brSec)} break</span>}
+                          {shiftLunchSeconds(s, now) > 0 && <span style={{ color: C.faint }}> · {fmtDuration(shiftLunchSeconds(s, now)).slice(0, 5)} lunch</span>}
                           {s.edited && <span style={{ color: C.faint }}> · edited</span>}
                         </div>
                         <div className="flex items-center gap-2">
@@ -12263,6 +12382,11 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
                               </select>
                             </Field>
                           </div>
+                          <label className="flex items-center gap-2 mt-2 text-sm">
+                            <input type="checkbox" checked={!!s.autoLunch && !s.noLunch}
+                              onChange={(e) => updateShift(s.id, e.target.checked ? { autoLunch: true, noLunch: false } : { noLunch: true })} />
+                            Take 30 min off for lunch <span style={{ color: C.faint }}>(shifts over 5 hours; untick if they worked straight through)</span>
+                          </label>
                           {!s.clockOut && (
                             <div className="mt-2">
                               <Btn kind="moss" onClick={() => updateShift(s.id, { clockOut: new Date().toISOString() })}>
@@ -12322,18 +12446,27 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
     const start = weekStart(day);
     const days = Array.from({ length: 7 }, (_, i) => addDays(start, i));
     const weekShifts = shifts.filter((s) => s.clockIn && days.includes(localDay(s.clockIn)));
-    const people = [...new Set(weekShifts.map((s) => s.person))].sort();
+    // Driving to pay back this week, from the Driving screen. Kept apart
+    // from clocked hours, since it's a reimbursement, not wages.
+    const weekDrives = driveTrips(drives).filter((e) => days.includes(e.date));
+    const driveFor = (person) => {
+      const t = weekDrives.filter((e) => e.person === person);
+      return { hours: t.reduce((a, e) => a + (Number(e.hours) || 0), 0), miles: t.reduce((a, e) => a + (Number(e.miles) || 0), 0), amount: t.reduce((a, e) => a + (Number(e.amount) || 0), 0) };
+    };
+    const anyDrives = weekDrives.length > 0;
+    const people = [...new Set([...weekShifts.map((s) => s.person), ...weekDrives.map((e) => e.person)])].sort();
     const secFor = (person, d) =>
       weekShifts.filter((s) => s.person === person && localDay(s.clockIn) === d)
         .reduce((sum, s) => sum + shiftSeconds(s, now), 0);
     const weekTotal = weekShifts.reduce((sum, s) => sum + shiftSeconds(s, now), 0);
 
     const copyPayroll = () => {
-      const lines = [["Person", ...days.map(dayLabel), "Total (h)"].join("\t")];
+      const lines = [["Person", ...days.map(dayLabel), "Total (h)", ...(anyDrives ? ["Driving (h)", "Miles", "Driving pay back ($)"] : [])].join("\t")];
       people.forEach((p) => {
         const daily = days.map((d) => hoursDecimal(secFor(p, d)).toFixed(2));
         const total = days.reduce((sum, d) => sum + secFor(p, d), 0);
-        lines.push([p, ...daily, hoursDecimal(total).toFixed(2)].join("\t"));
+        const dr = driveFor(p);
+        lines.push([p, ...daily, hoursDecimal(total).toFixed(2), ...(anyDrives ? [dr.hours.toFixed(2), String(dr.miles), dr.amount.toFixed(2)] : [])].join("\t"));
       });
       navigator.clipboard?.writeText(lines.join("\n"));
     };
@@ -12399,6 +12532,25 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
             </table>
           </div>
         )}
+
+        {anyDrives && (
+          <div className="rounded-sm mt-3 overflow-hidden" style={{ background: C.panel, border: `1px solid ${C.kraftDark}` }}>
+            <div className="px-3 py-2 flex justify-between items-center" style={{ background: C.kraft }}>
+              <span style={{ fontFamily: MONO, fontSize: 11, color: C.faint }}>DRIVING TO PAY BACK THIS WEEK</span>
+              <span style={{ fontFamily: MONO, fontWeight: 800 }}>{money(weekDrives.reduce((a, e) => a + (Number(e.amount) || 0), 0))}</span>
+            </div>
+            {people.filter((p) => driveFor(p).amount > 0).map((p) => {
+              const dr = driveFor(p);
+              return (
+                <div key={p} className="px-3 py-2 flex justify-between items-center text-sm" style={{ borderTop: `1px solid ${C.kraft}` }}>
+                  <span style={{ fontWeight: 700 }}>{p} <span style={{ fontFamily: MONO, fontWeight: 400, color: C.faint }}>· {driveText(dr)}</span></span>
+                  <span style={{ fontFamily: MONO, fontWeight: 800 }}>{money(dr.amount)}</span>
+                </div>
+              );
+            })}
+            <div className="px-3 py-1.5 text-xs" style={{ color: C.faint, borderTop: `1px solid ${C.kraft}` }}>A pay back, not wages. Mark it paid on the Driving page.</div>
+          </div>
+        )}
       </div>
     );
   };
@@ -12406,7 +12558,7 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
   return (
     <div className="max-w-3xl">
       <div className="flex flex-wrap gap-1 mb-4">
-        {[["clock", "Clock", Timer], ["timesheet", "Timesheets", CalendarDays], ["payroll", "Payroll", ClipboardList], ["endofday", "End of day", ListChecks], ["haul", "Trucks & dumps", Truck]].map(([id, label, Icon]) => (
+        {[["clock", "Clock", Timer], ["timesheet", "Timesheets", CalendarDays], ["payroll", "Payroll", ClipboardList], ["endofday", "End of day", ListChecks], ["driving", "Driving", Car], ["haul", "Trucks & dumps", Truck]].map(([id, label, Icon]) => (
           <button
             key={id} onClick={() => setView(id)}
             className="flex items-center gap-1.5 px-4 py-2 rounded-sm text-xs"
@@ -12429,6 +12581,10 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
         <EndOfDayView shifts={shifts} onShiftsChange={onChange} sortLog={sortLog || []} workOrders={workOrders || []}
           team={team} me={me || whoWorking} onAddTeamMember={onAddTeamMember}
           onUpdateSort={onUpdateSort} onPatchSort={onPatchSort} onOpenWO={onOpenWO} />
+      )}
+      {view === "driving" && (
+        <DrivingView entries={drives} onChange={onDrivesChange} team={team}
+          whoWorking={whoWorking} setWhoWorking={setWhoWorking} onAddTeamMember={onAddTeamMember} />
       )}
       {view === "haul" && (
         <TrucksDumpsView entries={haul} onChange={onHaulChange} team={team}
@@ -12581,6 +12737,9 @@ function EndOfDayView({ shifts, onShiftsChange, sortLog, workOrders, team, me, o
                   {(s.breaks || []).length > 0 && <span style={{ color: C.faint }}> · {(s.breaks || []).length} break</span>}
                   {" "}{!s.clockOut && (isToday ? <Flag>not clocked out</Flag> : <Flag>never clocked out</Flag>)}
                   {s.clockOut && shiftSeconds(s) > 11 * 3600 && <Flag>over 11 hours</Flag>}
+                  {shiftLunchSeconds(s, now) > 0 && <span style={{ color: C.faint }}> · 30 min lunch off</span>}
+                  {s.selfOk && <span style={{ color: C.moss, fontWeight: 700 }}> · {p} says it looks right</span>}
+                  {s.selfIssue && <> <Flag>{p} says: {s.selfIssue}</Flag></>}
                 </span>
                 <span style={{ fontFamily: MONO, fontWeight: 800 }}>{fmtDuration(shiftSeconds(s, now)).slice(0, 5)}</span>
                 <CheckBtn item={s} onCheck={() => checkShifts([s.id])} onUncheck={() => uncheckShift(s.id)} />
@@ -13184,6 +13343,217 @@ function haulText(e) {
   if (e.kind === "miles") return `${num(e.qty, Number.isInteger(Number(e.qty)) ? 0 : 1)} mi in Ero's truck`;
   const n = Number(e.qty) || 1;
   return e.payee === "Buck" ? `${n > 1 ? `${n} dumps` : "Dump"} at Buck's` : `${n > 1 ? `${n} dumps` : "Dump"} with Ero's trailer`;
+}
+
+/* ---------------- Driving ----------------
+   Paying people back for driving their own vehicle for work: miles at a
+   per-mile rate, and driving hours they weren't clocked in for at an
+   hourly rate. One list holds the trips, the payments, and a "rates" row.
+   Each trip keeps the rates it was logged at, so changing a rate later
+   doesn't rewrite old trips. What's owed shows by person, and on Payroll
+   for the week. */
+const DRIVE_DEFAULT_RATES = { mile: 0.7, hour: 20 };
+const driveRates = (list) => ({ ...DRIVE_DEFAULT_RATES, ...((list || []).find((e) => e.id === "rates") || {}) });
+const driveTrips = (list) => (list || []).filter((e) => e.kind === "trip");
+const driveText = (e) => [
+  Number(e.miles) > 0 ? `${num(e.miles, Number.isInteger(Number(e.miles)) ? 0 : 1)} mi` : "",
+  Number(e.hours) > 0 ? haulHours(e.hours) : "",
+].filter(Boolean).join(" + ");
+
+function DrivingView({ entries, onChange, team, whoWorking, setWhoWorking, onAddTeamMember }) {
+  const list = entries || [];
+  const rates = driveRates(list);
+  const [date, setDate] = useState(localDay(new Date()));
+  const [miles, setMiles] = useState("");
+  const [hours, setHours] = useState("");
+  const [note, setNote] = useState("");
+  const [flash, setFlash] = useState("");
+  const [paying, setPaying] = useState(null); // person being paid
+  const [pay, setPay] = useState({});
+  const [editRates, setEditRates] = useState(null);
+  const [who, setWho] = useState("all");
+
+  const m = Number(miles) || 0, h = Number(hours) || 0;
+  const amountNow = Math.round((m * rates.mile + h * rates.hour) * 100) / 100;
+  const add = () => {
+    if (!whoWorking || !(m > 0 || h > 0)) return;
+    const e = {
+      id: uid(), kind: "trip", person: whoWorking, date, miles: m, hours: h, note: note.trim(),
+      mileRate: rates.mile, hourRate: rates.hour, amount: amountNow, at: new Date().toISOString(),
+    };
+    onChange([e, ...list]);
+    setMiles(""); setHours(""); setNote("");
+    setFlash(`${driveText(e)} logged for ${e.person}: ${money(e.amount)}`);
+    setTimeout(() => setFlash(""), 3000);
+  };
+
+  // What each person is owed: their trips less what they've been paid.
+  const owed = {};
+  list.forEach((e) => {
+    if (e.kind === "trip") owed[e.person] = (owed[e.person] || 0) + (Number(e.amount) || 0);
+    if (e.kind === "paid") owed[e.person] = (owed[e.person] || 0) - (Number(e.amount) || 0);
+  });
+  const people = Object.keys(owed).sort();
+
+  const startPay = (person) => {
+    setPaying(person);
+    setPay({ amount: Math.max(0, Math.round(owed[person] * 100) / 100) || "", method: "Cash", date: localDay(new Date()), note: "" });
+  };
+  const savePay = () => {
+    const amt = Number(pay.amount);
+    if (!(amt > 0)) return;
+    onChange([{ id: uid(), kind: "paid", person: paying, amount: amt, method: pay.method, date: pay.date,
+      note: (pay.note || "").trim(), by: whoWorking || "", at: new Date().toISOString() }, ...list]);
+    setPaying(null);
+  };
+  const remove = (e) => {
+    const what = e.kind === "paid" ? `payment of ${money(e.amount)} to ${e.person}` : `${driveText(e)} for ${e.person} (${money(e.amount)})`;
+    if (!window.confirm(`Delete the ${what} from ${haulDay(e.date)}?`)) return;
+    onChange(list.filter((x) => x.id !== e.id));
+  };
+  const saveRates = () => {
+    const r = { id: "rates", kind: "rates" };
+    Object.keys(DRIVE_DEFAULT_RATES).forEach((k) => { r[k] = Number(editRates[k]) || DRIVE_DEFAULT_RATES[k]; });
+    onChange([r, ...list.filter((e) => e.id !== "rates")]);
+    setEditRates(null);
+  };
+
+  const history = list
+    .filter((e) => e.kind === "trip" || e.kind === "paid")
+    .filter((e) => who === "all" || e.person === who)
+    .slice()
+    .sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.at || "").localeCompare(a.at || ""));
+  const card = { background: C.panel, border: `1px solid ${C.kraftDark}` };
+
+  return (
+    <div>
+      <div className="rounded-sm p-4 mb-4" style={card}>
+        <div style={{ fontWeight: 800, fontSize: 15 }}>Log driving for work</div>
+        <div className="text-xs mb-3" style={{ color: C.faint }}>
+          Your own vehicle, for a work errand or delivery. We pay you back {money(rates.mile)} a mile, and {money(rates.hour)} an hour for driving you weren't clocked in for.
+        </div>
+        <Field label="Who drove" required>
+          <WhoSelect team={team} current={whoWorking} onChange={setWhoWorking} onAddMember={onAddTeamMember} big />
+        </Field>
+        {!whoWorking ? (
+          <div className="text-sm text-center py-4" style={{ color: C.faint }}>Pick your name to log miles or hours.</div>
+        ) : (
+          <>
+            <div className="grid grid-cols-2 gap-2 mt-3">
+              <Field label="Date"><input type="date" style={inputStyle} value={date} onChange={(e) => setDate(e.target.value)} /></Field>
+              <Field label="Where and why">
+                <input style={inputStyle} value={note} placeholder="Parts run to Grass Valley…" onChange={(e) => setNote(e.target.value)} />
+              </Field>
+              <Field label="Miles">
+                <input type="number" min="0" inputMode="decimal" style={{ ...inputStyle, textAlign: "right", fontFamily: MONO }} value={miles}
+                  placeholder="0" onChange={(e) => setMiles(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") add(); }} />
+              </Field>
+              <Field label="Hours driving, off the clock">
+                <input type="number" min="0" step="0.25" inputMode="decimal" style={{ ...inputStyle, textAlign: "right", fontFamily: MONO }} value={hours}
+                  placeholder="0" onChange={(e) => setHours(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") add(); }} />
+              </Field>
+            </div>
+            <div className="text-xs mt-1" style={{ color: C.faint }}>Leave hours blank if you were clocked in while driving. That time is already paid.</div>
+            <div className="mt-3">
+              <Btn kind="primary" big onClick={add} disabled={!(m > 0 || h > 0)}>
+                <Plus size={14} /> Log it{amountNow > 0 ? `: ${money(amountNow)}` : ""}
+              </Btn>
+            </div>
+            {flash && <div className="mt-2 text-sm flex items-center gap-1" style={{ color: C.moss, fontWeight: 700 }}><Check size={14} /> {flash}</div>}
+          </>
+        )}
+      </div>
+
+      <div className="rounded-sm p-4 mb-4" style={card}>
+        <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 8 }}>What we owe for driving</div>
+        {people.length === 0 && <div className="text-sm text-center py-3" style={{ color: C.faint }}>Nothing logged yet.</div>}
+        <div className="space-y-2">
+          {people.map((p) => (
+            <div key={p} className="px-3 py-2 rounded-sm" style={{ background: C.paper, border: `1px solid ${C.kraft}` }}>
+              <div className="flex items-center justify-between gap-2">
+                <span style={{ fontWeight: 700 }}>{p}</span>
+                <span className="flex items-center gap-2">
+                  <span style={{ fontFamily: MONO, fontWeight: 800, fontSize: 17, color: owed[p] > 0.004 ? C.redwood : C.moss }}>
+                    {owed[p] < -0.004 ? `${money(-owed[p])} ahead` : money(owed[p])}
+                  </span>
+                  {paying !== p && <Btn onClick={() => startPay(p)}><Check size={13} /> Paid</Btn>}
+                </span>
+              </div>
+              {paying === p && (
+                <div className="mt-2 pt-2 grid grid-cols-2 sm:grid-cols-4 gap-2 items-end" style={{ borderTop: `1px solid ${C.kraft}` }}>
+                  <Field label="Amount"><input type="number" style={{ ...inputStyle, fontFamily: MONO, textAlign: "right" }} value={pay.amount} onChange={(e) => setPay({ ...pay, amount: e.target.value })} /></Field>
+                  <Field label="How">
+                    <select style={inputStyle} value={pay.method} onChange={(e) => setPay({ ...pay, method: e.target.value })}>
+                      {[...PAY_METHODS, "With paycheck"].map((x) => <option key={x}>{x}</option>)}
+                    </select>
+                  </Field>
+                  <Field label="Date"><input type="date" style={inputStyle} value={pay.date} onChange={(e) => setPay({ ...pay, date: e.target.value })} /></Field>
+                  <Field label="Note"><input style={inputStyle} value={pay.note} placeholder="Check #, etc." onChange={(e) => setPay({ ...pay, note: e.target.value })} /></Field>
+                  <div className="col-span-2 sm:col-span-4 flex gap-2 justify-end">
+                    <Btn onClick={() => setPaying(null)}>Cancel</Btn>
+                    <Btn kind="primary" onClick={savePay} disabled={!(Number(pay.amount) > 0)}>Save payment</Btn>
+                  </div>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+        <div className="mt-3 text-xs flex flex-wrap items-center gap-2" style={{ color: C.faint }}>
+          {editRates ? (
+            <>
+              {[["mile", "$ per mile"], ["hour", "$ per hour"]].map(([k, label]) => (
+                <label key={k} className="flex items-center gap-1">{label}
+                  <input type="number" step="0.01" style={{ ...inputStyle, width: 80, padding: "3px 6px", fontFamily: MONO }} value={editRates[k]} onChange={(e) => setEditRates({ ...editRates, [k]: e.target.value })} />
+                </label>
+              ))}
+              <Btn onClick={() => setEditRates(null)}>Cancel</Btn>
+              <Btn kind="primary" onClick={saveRates}>Save rates</Btn>
+              <span>New rates apply to new trips only.</span>
+            </>
+          ) : (
+            <>
+              <span style={{ fontFamily: MONO }}>Rates: {money(rates.mile)}/mi · {money(rates.hour)}/hr</span>
+              <button className="underline" onClick={() => setEditRates({ ...rates })}>Change</button>
+            </>
+          )}
+        </div>
+      </div>
+
+      <div className="rounded-sm p-4" style={card}>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <div style={{ fontWeight: 800, fontSize: 15 }}>History</div>
+          <select style={{ ...inputStyle, width: 150, padding: "4px 8px", fontSize: 13 }} value={who} onChange={(e) => setWho(e.target.value)}>
+            <option value="all">Everyone</option>
+            {people.map((p) => <option key={p} value={p}>{p}</option>)}
+          </select>
+        </div>
+        {history.length === 0 ? (
+          <div className="text-sm text-center py-3" style={{ color: C.faint }}>Nothing yet.</div>
+        ) : (
+          <div className="space-y-1">
+            {history.map((e) => (
+              <div key={e.id} className="flex items-start justify-between gap-2 px-3 py-2 rounded-sm text-sm" style={{ background: C.paper }}>
+                <div>
+                  <div style={{ fontWeight: 700 }}>
+                    {e.kind === "paid" ? `Paid ${e.person}${e.method ? ` (${e.method.toLowerCase()})` : ""}` : `${e.person}: ${driveText(e)}`}
+                  </div>
+                  <div style={{ fontFamily: MONO, fontSize: 11, color: C.faint }}>
+                    {haulDay(e.date)}{e.note ? ` · ${e.note}` : ""}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span style={{ fontFamily: MONO, fontWeight: 800, color: e.kind === "paid" ? C.moss : C.ink }}>
+                    {e.kind === "paid" ? "−" : ""}{money(e.amount)}
+                  </span>
+                  <button onClick={() => remove(e)} title="Delete" className="opacity-60 hover:opacity-100"><Trash2 size={14} /></button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }
 
 function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, onAddTeamMember }) {
@@ -14067,6 +14437,7 @@ export default function App() {
   const [haul, _setHaul] = useState([]);
   const [equipment, _setEquipment] = useState([]);
   const [sops, _setSops] = useState([]);
+  const [drives, _setDrives] = useState([]);
   const [invLog, _setInvLog] = useState([]);
   const [goals, setGoals] = useState({ boardsPerHour: 100 });
   // Office's records, loaded only so work order edits can carry up to them.
@@ -14094,7 +14465,7 @@ export default function App() {
   const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 });
 
   useEffect(() => {
-    latestRef.current = { customers, products, workOrders, sortLog, team, suppliers, purchaseOrders, units, shifts, invLog, schedule, tasks, runs, haul, equipment, sops };
+    latestRef.current = { customers, products, workOrders, sortLog, team, suppliers, purchaseOrders, units, shifts, invLog, schedule, tasks, runs, haul, equipment, sops, drives };
   });
 
   const refreshHistoryCounts = () => setHistoryCounts({ undo: historyRef.current.length, redo: futureRef.current.length });
@@ -14137,6 +14508,7 @@ export default function App() {
     _setHaul(snap.haul || []);
     _setEquipment(snap.equipment || []);
     _setSops(snap.sops || []);
+    _setDrives(snap.drives || []);
     skipHistoryRef.current = false;
   };
 
@@ -14232,6 +14604,7 @@ export default function App() {
   const setHaul = (v) => { pushHistory(); _setHaul(v); };
   const setEquipment = (v) => { pushHistory(); _setEquipment(v); };
   const setSops = (v) => { pushHistory(); _setSops(v); };
+  const setDrives = (v) => { pushHistory(); _setDrives(v); };
 
   // Work order history (see describeWOChanges). Its own collection, and
   // deliberately not part of undo snapshots: undoing a change is itself
@@ -14411,6 +14784,7 @@ export default function App() {
     { key: KEY.haul, set: _setHaul, get: () => haul, arr: true },
     { key: KEY.equipment, set: _setEquipment, get: () => equipment, arr: true },
     { key: KEY.sops, set: _setSops, get: () => sops, arr: true },
+    { key: KEY.drives, set: _setDrives, get: () => drives, arr: true },
     { key: KEY.quotes, set: setQuotes, get: () => quotes, arr: true },
     { key: KEY.salesOrders, set: setSalesOrders, get: () => salesOrders, arr: true },
     { key: KEY.goals, set: (d) => setGoals(d && !Array.isArray(d) ? d : { boardsPerHour: 100 }), get: () => goals, arr: false },
@@ -14704,6 +15078,7 @@ export default function App() {
   useEffect(() => { if (loaded) saveKey(KEY.haul, haul); }, [haul, loaded]);
   useEffect(() => { if (loaded) saveKey(KEY.equipment, equipment); }, [equipment, loaded]);
   useEffect(() => { if (loaded) saveKey(KEY.sops, sops); }, [sops, loaded]);
+  useEffect(() => { if (loaded) saveKey(KEY.drives, drives); }, [drives, loaded]);
   useEffect(() => { if (loaded) saveKey(KEY.quotes, quotes); }, [quotes, loaded]);
   useEffect(() => { if (loaded) saveKey(KEY.salesOrders, salesOrders); }, [salesOrders, loaded]);
   useEffect(() => { if (loaded) saveKey(KEY.goals, goals); }, [goals, loaded]);
@@ -15505,6 +15880,7 @@ export default function App() {
             whoWorking={whoWorking} setWhoWorking={setWhoWorking}
             onAddTeamMember={addTeamMember} runGrouped={runGrouped}
             haul={haul} onHaulChange={setHaul}
+            drives={drives} onDrivesChange={setDrives}
             sortLog={sortLog} workOrders={workOrders} onUpdateSort={updateSortEntry}
             onPatchSort={(ids, patch) => setSortLog(sortLog.map((e) => (ids.includes(e.id) ? { ...e, ...patch } : e)))}
             onOpenWO={(id) => { setActiveWOId(id); goTab("orders"); setOrdersSubTab("workorders"); }}
