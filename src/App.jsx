@@ -10254,7 +10254,7 @@ function WalkInPricesTab({ products }) {
                 const finish = String(m.product.name || m.sku).split(/ - |, /).pop();
                 return (
                   <div key={m.sku} className="px-3 py-1 flex justify-between items-center">
-                    <div>{finish} <span style={{ color: C.faint, fontFamily: MONO, fontSize: 11 }}>{m.sku}</span></div>
+                    <div>{finish} <span style={{ color: C.faint, fontFamily: MONO, fontSize: 11 }}>{m.product.sku}</span></div>
                     <div style={{ fontWeight: 800, fontSize: 18 }}>${m.perSF.toFixed(2)} / SF</div>
                   </div>
                 );
