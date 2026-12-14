@@ -12417,9 +12417,14 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
         ))}
       </div>
 
-      {view === "clock" && <ClockView />}
-      {view === "timesheet" && <TimesheetView />}
-      {view === "payroll" && <PayrollView />}
+      {/* Called, not mounted as <ClockView />: these are rebuilt on every
+          render, and the clock re-renders each second while anyone is
+          clocked in. As components React would throw each one away and
+          build it again every second, which shut the name dropdown while
+          someone was picking from it. */}
+      {view === "clock" && ClockView()}
+      {view === "timesheet" && TimesheetView()}
+      {view === "payroll" && PayrollView()}
       {view === "endofday" && (
         <EndOfDayView shifts={shifts} onShiftsChange={onChange} sortLog={sortLog || []} workOrders={workOrders || []}
           team={team} me={me || whoWorking} onAddTeamMember={onAddTeamMember}
