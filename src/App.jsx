@@ -2828,6 +2828,14 @@ function woLineSummary(wo, products, max = 3) {
       const c = lineCounts(p, qty);
       return `${label} ${pieceText(p, qty)}${c?.boxes ? `, ${c.boxes} bx` : ""}`;
     }
+    // Sold by the unit: say units and boards in round numbers, since
+    // 999.9 SF is really one unit of 300 boards.
+    const sfPerUnit = (Number(p?.sfPerBoard) || 0) * (Number(p?.boardsPerUnit) || 0);
+    if (l.displayUnit === "pallet" && sfPerUnit > 0) {
+      const units = Math.round((qty / sfPerUnit) * 10) / 10;
+      const boards = Math.round(qty / Number(p.sfPerBoard));
+      return `${label} ${fmtConv(units)} unit${units === 1 ? "" : "s"} (${boards.toLocaleString()} boards, ${(Math.round(qty / 10) * 10).toLocaleString()} SF)`;
+    }
     // "SHP-748-NAT 100 SF (45 planks, 3 bx)": the counts the crew pulls by.
     const c = lineCounts(p, qty);
     const extra = [
@@ -3068,7 +3076,9 @@ function LineMath({ product, qtySF, products, onChange, displayUnit, onDisplayUn
   return (
     <div className="mt-1.5 px-2 py-1.5 rounded-sm" style={{ background: "#F3F5F0", border: `1px solid ${C.kraft}` }}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-        {!byPiece && <CountField value={roundCount(c.sf)} label="SF" onCommit={(n) => set(n)} />}
+        {/* Ordered by the unit, square feet reads as a round number:
+            one unit of 300 boards is 1,000 SF, not 999.9. */}
+        {!byPiece && <CountField value={displayUnit === "pallet" ? Math.round(c.sf) : roundCount(c.sf)} label="SF" onCommit={(n) => set(n)} />}
         {c.sfPerPiece && (
           <CountField value={roundCount(c.pieces)} label={pieceWord} onCommit={(n) => set(n * c.sfPerPiece)} />
         )}
