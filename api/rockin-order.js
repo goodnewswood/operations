@@ -67,7 +67,7 @@ Respond with ONLY valid JSON, no markdown, exactly this shape:
 "kind" is "order" when this email places a new order with a ship-to address. It is "label" when it only sends a shipping label (or a few words and a label) for an order, with no quantity. Otherwise "other" (a question, a change to an earlier order, a cancellation, anything unclear), and say what it is in "reason".
 Quantity: fill whichever the email states. "boards" and "planks" are the same thing. Use 0 for what it doesn't state. Never guess.
 "finish" is "brushed" only when the email says brushed, otherwise "natural".
-"marketplace" is her customer's order number with the store, like "Amazon 111-1234567-1234567" or "Etsy #4256694741", or "".
+"marketplace" is her customer's order number with the store, like "Amazon 111-1234567-1234567" or "Etsy #4256694741", or "". An Amazon product code (ASIN, like B0BCJ1XPN1) or a tracking number is not an order number.
 "shipTo" is where it ships: from the email text, or else from a packing slip or shipping label attachment. For a "label" email, "shipTo.name" is the name on the label. Use 2-letter US state codes. Use "" for anything not present.
 "note" is anything else she asks for, in one short sentence, or "".
 "labels" lists each attachment that is a shipping label, with the carrier and tracking number printed on it. A packing slip is not a label.`;
@@ -131,6 +131,12 @@ export async function POST(request) {
         emailId, receivedAt: body.date || new Date().toISOString(), subject, planks, finish: read.finish,
         marketplace: read.marketplace, shipTo: read.shipTo, note: read.note, labels,
       }, { dryRun });
+      // Order already in (entered by hand, or an earlier run) but her label
+      // isn't on it yet: put the label on its work order.
+      if (!dryRun && result.status === "already-entered" && labels.length) {
+        const added = await attachRockinLabels({ emailId, shipToName: read.shipTo?.name, labels });
+        if (added.status === "label-added") result = { ...result, lines: [...result.lines, ...added.lines], labelAdded: added.workOrder };
+      }
     } else if (read.kind === "label") {
       result = dryRun
         ? { code: 0, status: "dry-run", lines: [`DRY RUN: would add ${labels.length} label(s) for ${read.shipTo?.name || "?"}`] }
