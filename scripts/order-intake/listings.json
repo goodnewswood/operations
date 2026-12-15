@@ -10,6 +10,70 @@
       "why": "Sold per box at $6.95/ft², which is $139 for the 20 SF box in the catalog."
     },
     {
+      "listingSku": "S3S-545-WHT",
+      "title": "Whitewash Reclaimed Redwood Wall Planks",
+      "sku": "S3S-545-WHT",
+      "unit": "box",
+      "perItem": 1,
+      "why": "Sold per box at $169, 13 planks, 20 SF, per the Shopify listing (checked 2026-12-14, after Shopify 71058 came in without it)."
+    },
+    {
+      "listingSku": "S3S-545-BRS",
+      "title": "Brushed Brown Reclaimed Redwood Wall Planks",
+      "sku": "S3S-545-BRS",
+      "unit": "box",
+      "perItem": 1,
+      "why": "Sold per box at $149, 13 planks, 20 SF, per the Shopify listing (checked 2026-12-14, after Shopify 71058 came in without it)."
+    },
+    {
+      "listingSku": "S3S-545-RED",
+      "title": "Red Reclaimed Redwood Wall Planks",
+      "sku": "S3S-545-RED",
+      "unit": "box",
+      "perItem": 1,
+      "why": "Sold per box at $169, 13 planks, 20 SF, per the Shopify listing (checked 2026-12-14, after Shopify 71058 came in without it)."
+    },
+    {
+      "listingSku": "S3S-545-BLU",
+      "title": "Blue Reclaimed Redwood Wall Planks",
+      "sku": "S3S-545-BLU",
+      "unit": "box",
+      "perItem": 1,
+      "why": "Sold per box at $169, 13 planks, 20 SF, per the Shopify listing (checked 2026-12-14, after Shopify 71058 came in without it)."
+    },
+    {
+      "listingSku": "S3S-545-GRY",
+      "title": "Grey Reclaimed Redwood Wall Planks",
+      "sku": "S3S-545-GRY",
+      "unit": "box",
+      "perItem": 1,
+      "why": "Sold per box at $169, 13 planks, 20 SF, per the Shopify listing (checked 2026-12-14, after Shopify 71058 came in without it)."
+    },
+    {
+      "listingSku": "S3S-545-TAN",
+      "title": "Tan Reclaimed Redwood Wall Planks",
+      "sku": "S3S-545-TAN",
+      "unit": "box",
+      "perItem": 1,
+      "why": "Sold per box at $169, 13 planks, 20 SF, per the Shopify listing (checked 2026-12-14, after Shopify 71058 came in without it)."
+    },
+    {
+      "listingSku": "S3S-545-UMB",
+      "title": "Umber Reclaimed Redwood Wall Planks",
+      "sku": "S3S-545-UMB",
+      "unit": "box",
+      "perItem": 1,
+      "why": "Sold per box at $169, 13 planks, 20 SF, per the Shopify listing (checked 2026-12-14, after Shopify 71058 came in without it)."
+    },
+    {
+      "listingSku": "S3S-545-BLK",
+      "title": "Black Reclaimed Redwood Wall Planks",
+      "sku": "S3S-545-BLK",
+      "unit": "box",
+      "perItem": 1,
+      "why": "Sold per box at $169, 13 planks, 20 SF, per the Shopify listing (checked 2026-12-14, after Shopify 71058 came in without it)."
+    },
+    {
       "listingSku": "SHP-748-NAT",
       "title": "Raw 'Barnwood' Board",
       "sku": "CHP-848-NAT",
