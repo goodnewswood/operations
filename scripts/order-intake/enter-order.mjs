@@ -576,6 +576,175 @@ export async function markCancelled({ channel, orderNumber, cancelledAt, reason 
     : finish(2, "not-found", [`${ch.label} #${num} was cancelled, but it isn't in the app (or was already flagged). Nothing written.`], { order: `${ch.label} #${num}` });
 }
 
+/* ---------------- Rockin' Wood drop ships ---------------- */
+
+// Rockin' Wood (Tye) emails each of her Amazon/Etsy/website orders to
+// info@ethicawood.com, and a Zapier zap hands the email to
+// api/rockin-order.js, which reads it and calls this. Same pair the hand-
+// entered ones were: a blind drop-ship sales order at her price per SF and
+// its work order, under the Rockin Wood customer, numbered like any order.
+// One of her boxes is 10 planks of 1/4 x 7 x 55 S3S, 26.74 SF.
+export const ROCKIN = {
+  customerId: "ws64snq",
+  sfPerPlank: 2.674,
+  // She bills her boxes as 26 SF, so we charge per 2.6 SF a plank.
+  billedSfPerPlank: 2.6,
+  planksPerBox: 10,
+  shipBoxHolds: 36,
+  natural: { productId: "v5u6ojl", price: 4.5, name: "1/4 x 7 x 55 S3S Natural" },
+  brushed: { productId: "s3s755b", price: 5.5, name: "1/4 x 7 x 55 S3S Brushed" },
+};
+
+// order: { emailId, receivedAt, subject, planks, finish ("natural" or
+// "brushed"), marketplace ("Amazon 111-..." or "Etsy #..." or ""), shipTo
+// {name, company, address, address2, city, state, zip, phone}, note,
+// labels [{labelUrl, trackingNumber, carrier}] }
+export async function enterRockinOrder(order, { dryRun = false } = {}) {
+  if (!SB_URL || !SB_KEY) throw new Error("no Supabase settings");
+  const emailId = String(order.emailId || "").trim();
+  if (!emailId) throw new Error("emailId is missing");
+  const ref = `rockin:${emailId}`;
+  const planks = Math.round(Number(order.planks) || 0);
+  const kind = norm(order.finish) === "brushed" ? ROCKIN.brushed : ROCKIN.natural;
+  const s = order.shipTo || {};
+  const received = new Date(order.receivedAt || Date.now());
+  const label = `Rockin' Wood email "${short(String(order.subject || "").trim() || "order", 60)}"`;
+
+  // Anything we can't be sure of goes to Ero instead of the board.
+  if (!(planks > 0)) return finish(3, "held", [`HELD: ${label} doesn't say how many planks.`], { order: label });
+  if (!s.name || !s.address || !s.city || !s.zip) return finish(3, "held", [`HELD: ${label} has no full ship-to address.`], { order: label });
+
+  const [soRow, woRow, qRow, custRow] = await Promise.all([KEY.salesOrders, KEY.workOrders, KEY.quotes, KEY.customers].map(readRow));
+  const salesOrders = soRow.value, workOrders = woRow.value;
+  const already = salesOrders.find((r) => r?.sourceRef === ref);
+  if (already) return finish(2, "already-entered", [`ALREADY IN THE APP: ${label} is ${already.number}. Nothing written.`], { order: label, salesOrder: already.number });
+  // Entered by hand already? Same marketplace order number, or the same
+  // buyer on a Rockin' Wood order in the last two weeks.
+  const mk = String(order.marketplace || "").replace(/^(amazon|etsy)\s*#?\s*/i, "").trim();
+  const recent = [...salesOrders, ...workOrders].filter((r) => r && r.customerId === ROCKIN.customerId);
+  const byMk = mk.length >= 6 ? recent.filter((r) => [r.customerPO, r.notes].join(" ").includes(mk)) : [];
+  if (byMk.length) return finish(2, "already-entered", [`ALREADY IN THE APP: ${order.marketplace} is on ${byMk.map((r) => r.number).join(", ")}. Nothing written.`], { order: label, matches: byMk.map((r) => r.number) });
+  const cutoff = new Date(received.getTime() - 14 * 86400000).toLocaleDateString("en-CA");
+  const nameKey = norm(s.name);
+  const byName = recent.filter((r) => String(r.date || "") >= cutoff && norm(r.shipTo?.name) === nameKey);
+  if (byName.length) return finish(3, "held", [`HELD: ${label} ships to ${s.name}, who is already on ${byName.map((r) => r.number).join(", ")} from the last two weeks. Check whether it's the same order.`], { order: label, matches: byName.map((r) => r.number) });
+
+  const customer = custRow.value.find((c) => c?.id === ROCKIN.customerId);
+  if (!customer) throw new Error("the Rockin Wood customer isn't in the customer list");
+
+  const qtySF = round(planks * ROCKIN.sfPerPlank, 2);
+  const billedSF = round(planks * ROCKIN.billedSfPerPlank, 2);
+  const theirBoxes = planks / ROCKIN.planksPerBox;
+  const ourBoxes = Math.ceil(planks / ROCKIN.shipBoxHolds);
+  const sfText = fmtNum(billedSF);
+  const total = round(billedSF * kind.price, 2);
+  const date = received.toLocaleDateString("en-CA");
+  const dateText = received.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  const shipTo = {
+    name: String(s.name), company: String(s.company || ""), address: String(s.address), address2: String(s.address2 || ""),
+    city: String(s.city), state: String(s.state || ""), zip: String(s.zip), country: "USA", phone: String(s.phone || ""),
+  };
+  const labels = (Array.isArray(order.labels) ? order.labels : []).filter((l) => l?.labelUrl);
+  const packs = ourBoxes === 1 ? "1 box" : `${ourBoxes} boxes, ${ROCKIN.shipBoxHolds} to a box`;
+  const boxesText = Number.isInteger(theirBoxes) ? `${theirBoxes} of her boxes, ` : "";
+
+  let base = freeBase([salesOrders, workOrders, qRow.value]);
+  const so = {
+    id: uid(), number: `SO-${base}`, customerId: customer.id, status: "converted", brand: "ethica", date,
+    lines: [{ id: uid(), productId: kind.productId, desc: "", qtySF: billedSF, displayUnit: "sf", unitPrice: kind.price.toFixed(2),
+      note: `${boxesText}${planks} planks, ${sfText} SF at ${money(kind.price)}/SF incl. packaging. ${kind.name}` }],
+    notes: [
+      `Rockin' Wood drop ship${order.marketplace ? `, ${order.marketplace}` : ""}, emailed by Tye ${dateText} (${label}).`,
+      `${planks} planks, ${sfText} SF at ${money(kind.price)}/SF incl. packaging = ${money(total)}. Payment due before it ships.`,
+      labels.length ? `Her shipping label is on the work order.` : `No shipping label came with the email.`,
+      `Ship to ${shipToText(shipTo)}.`,
+      order.note ? `Her note: ${order.note}` : "",
+      `Entered automatically by Claude from her email.`,
+    ].filter(Boolean).join("\n"),
+    terms: "", shipTo, paidVia: "", quoteId: "", shipVia: "", dropShip: true, shipDate: "", blindShip: true,
+    customerPO: order.marketplace || "", readyByDate: "", workOrderId: "", shippingCost: "", paymentStatus: "Unpaid",
+    depositRequired: "", sourceRef: ref,
+  };
+  const wo = {
+    id: uid(), number: `WO-${base}`, customerId: customer.id, customerName: customer.company, status: "not_started",
+    date, createdAt: new Date().toISOString(), brand: "ethica",
+    title: `${surname(s.name) || "Drop ship"} · Rockin' Wood drop ship · ${planks} planks (${packs}) ${kind.name.replace(" x 55", "")}`,
+    lines: [{ id: uid(), productId: kind.productId, desc: "", qtySF, displayUnit: "plank", done: false,
+      note: `${planks} planks (${fmtNum(Math.round(qtySF))} SF), ${kind.name}. Packs in ${packs}.`,
+      steps: { ...defaultSteps(), sorting: true, chop: true, metal: true, rip: true, resaw: true, plane: true, brush: kind === ROCKIN.brushed, pack: true, ship: true } }],
+    notes: [
+      "Packing list into box. Blind ship, no Ethica branding.",
+      labels.length ? "Use Rockin' Wood's shipping label (Shipping panel)." : "No label from Rockin' Wood yet.",
+      order.note ? `Her note: ${order.note}` : "",
+    ].filter(Boolean).join(" "),
+    shipTo, shipVia: "", dropShip: true, shipDate: "", blindShip: true, readyByDate: "", assignees: [],
+    customerPO: order.marketplace || "", salesOrderId: so.id, sourceRef: ref,
+    ...(labels.length ? { shipments: labels.map((l, i) => ({
+      id: uid(), via: "manual", carrier: l.carrier || "fedex", trackingNumber: l.trackingNumber || "", status: "UNKNOWN",
+      note: `Rockin' Wood label${labels.length > 1 ? `, ${i + 1} of ${labels.length}` : ""}`, labels: [{ labelUrl: l.labelUrl }],
+      createdAt: new Date().toISOString() })) } : {}),
+  };
+  so.workOrderId = wo.id;
+
+  const summary = [
+    `  Sales order ${so.number} (GNWS Office): Unpaid, ${money(total)}`,
+    `  Work order ${wo.number} (GNWS Ops): "${wo.title}"`,
+    `  Ship to ${shipToText(shipTo)}${labels.length ? ` · ${labels.length} label${labels.length > 1 ? "s" : ""} attached` : " · no label"}`,
+  ];
+  if (dryRun) return finish(0, "dry-run", [`DRY RUN, nothing written. ${label} would go in as:`, ...summary], { order: label, salesOrder: so, workOrder: wo });
+
+  const ownIds = [so.id, wo.id];
+  const sameOrder = (r) => r && r.sourceRef === ref && !ownIds.includes(r.id);
+  const clash = (b) => (r) => takenFor(b, ownIds)(r) || sameOrder(r);
+  for (let attempt = 1; ; attempt++) {
+    try { await addRecord(KEY.salesOrders, so, { isTaken: clash(base) }); break; } catch (e) {
+      if (!(e instanceof NumberTaken)) throw e;
+      if ((await readRow(KEY.salesOrders)).value.some(sameOrder)) return finish(2, "already-entered", [`ALREADY IN THE APP: ${label} was entered a moment ago. Nothing written.`], { order: label });
+      if (attempt >= 3) throw e;
+      base = await freshBase(); so.number = `SO-${base}`; wo.number = `WO-${base}`;
+    }
+  }
+  for (let attempt = 1; ; attempt++) {
+    try { await addRecord(KEY.workOrders, wo, { isTaken: clash(base) }); break; } catch (e) {
+      if (!(e instanceof NumberTaken)) throw e;
+      if (attempt >= 3) throw e;
+      base = await freshBase(); wo.number = `WO-${base}`; so.number = `SO-${base}`;
+      await patchOwnRecord(KEY.salesOrders, so.id, { number: so.number });
+    }
+  }
+  await addRecord(KEY.woHistory, {
+    id: uid(), woId: wo.id, woNumber: wo.number, at: new Date().toISOString(), by: "Claude", field: "created",
+    label: `Created the work order automatically from ${label} (sales order ${so.number})`,
+  }, { atEnd: true });
+
+  return finish(0, "entered", [`ENTERED ${label}`, ...summary], { order: label, salesOrder: so.number, workOrder: wo.number, title: wo.title, total });
+}
+
+// Tye sometimes sends just the shipping label for an order already in the
+// app (subject "Jule", "erin"). The label goes on that order's work order:
+// the most recent unshipped Rockin' Wood one shipping to that name.
+export async function attachRockinLabels({ emailId, shipToName, labels }) {
+  const list = (Array.isArray(labels) ? labels : []).filter((l) => l?.labelUrl);
+  if (!list.length) return finish(3, "held", ["HELD: a label-only email from Rockin' Wood had no label I could read."]);
+  const key = norm(shipToName).split(" ").filter(Boolean);
+  const { value } = await readRow(KEY.workOrders);
+  const matches = value.filter((w) => w && w.customerId === ROCKIN.customerId && w.status !== "shipped" && !w.archived
+    && key.length && key.every((k) => norm(w.shipTo?.name).includes(k)));
+  if (matches.length !== 1) {
+    return finish(3, "held", [`HELD: Rockin' Wood sent a label for "${shipToName}", but ${matches.length ? `${matches.length} open work orders match (${matches.map((w) => w.number).join(", ")})` : "no open work order ships to that name"}. Add it on the right work order by hand.`]);
+  }
+  const wo = matches[0];
+  const ref = `rockin-label:${emailId}`;
+  if ((wo.shipments || []).some((s) => s.sourceRef === ref)) return finish(2, "already-entered", [`ALREADY IN THE APP: that label is already on ${wo.number}.`], { workOrder: wo.number });
+  const added = list.map((l, i) => ({
+    id: uid(), via: "manual", carrier: l.carrier || "fedex", trackingNumber: l.trackingNumber || "", status: "UNKNOWN",
+    note: `Rockin' Wood label${list.length > 1 ? `, ${i + 1} of ${list.length}` : ""}`, labels: [{ labelUrl: l.labelUrl }],
+    createdAt: new Date().toISOString(), sourceRef: ref,
+  }));
+  await patchOwnRecord(KEY.workOrders, wo.id, { shipments: [...(wo.shipments || []), ...added] });
+  return finish(0, "label-added", [`LABEL ADDED to ${wo.number} (${wo.shipTo?.name}).`], { workOrder: wo.number });
+}
+
 // Command line: same output as always (the scheduled checks read the
 // RESULT line), only when this file is run directly, not imported.
 async function main() {
