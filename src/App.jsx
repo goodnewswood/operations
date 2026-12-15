@@ -2882,7 +2882,7 @@ function WorkOrderBoard({ workOrders, customers, products, goals, onOpen, onNew,
     <div>
       <div className="flex flex-wrap items-center gap-2 mb-4">
         <Btn kind="primary" onClick={onNew}><Plus size={14} /> New work order</Btn>
-        <Btn onClick={onImport}><FileText size={14} /> Paste / import order</Btn>
+        {onImport && <Btn onClick={onImport}><FileText size={14} /> Paste / import order</Btn>}
         {[["active", "Active"], ["all", "All"], ["archived", `Archived${archivedCount ? ` (${archivedCount})` : ""}`]].map(([id, label]) => (
           <button
             key={id} onClick={() => setFilter(id)}
@@ -5758,7 +5758,7 @@ function WorkOrderDetail({ me, onCreateProduct, wo, customers, products, goals, 
    comes up. For now: the sorting throughput goal, the team roster
    (add/remove), and a way to reset your personal tab order. */
 
-function SettingsModal({ team, onAddTeamMember, onRemoveTeamMember, goals, onGoalsChange, onResetTabOrder, onClose }) {
+function SettingsModal({ team, onAddTeamMember, onRemoveTeamMember, goals, onGoalsChange, onResetTabOrder, betaFlow, onBetaFlow, onClose }) {
   const [newName, setNewName] = useState("");
   return (
     <div className="fixed inset-0 z-50 overflow-auto p-4" style={{ background: "rgba(34,29,25,0.6)" }}>
@@ -5766,6 +5766,20 @@ function SettingsModal({ team, onAddTeamMember, onRemoveTeamMember, goals, onGoa
         <div className="flex items-center justify-between mb-4">
           <div style={{ fontWeight: 800, fontSize: 16 }}>Settings</div>
           <CloseBtn onClose={onClose} />
+        </div>
+
+        {/* Beta of the new order flow. Kept to this device, so trying it
+            doesn't change anyone else's screens. */}
+        <div className="mb-5 p-3 rounded-sm" style={{ background: C.paper, border: `1px dashed ${C.kraftDark}` }}>
+          <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" checked={!!betaFlow} onChange={(e) => onBetaFlow(e.target.checked)} style={{ width: 18, height: 18, marginTop: 2 }} />
+            <span>
+              <span style={{ fontWeight: 700 }}>Beta: Fulfillment and Work Orders</span>
+              <span className="block text-xs mt-0.5" style={{ color: C.faint }}>
+                Orders become Fulfillment (getting sold orders from open to packed and shipped). Work Orders move to the Work tab as their own board, for making stock items, with or without a sales order. Only this device sees the change.
+              </span>
+            </span>
+          </label>
         </div>
 
         <div className="mb-5">
@@ -15365,10 +15379,25 @@ export default function App() {
     setOrdersSubTab("workorders");
   };
 
+  // Beta: a work order to make stock. No customer; what it makes goes on
+  // the lines, and a sales order can be named in its notes if it's for one.
+  const newMakeWorkOrder = () => {
+    const w = {
+      id: uid(), number: nextNumber(workOrders, "WO"), kind: "make",
+      customerId: "", customerName: "For stock", title: "Make for stock", status: "not_started", brand: DEFAULT_BRAND, date: today(),
+      createdAt: new Date().toISOString(), createdBy: deviceUser || "",
+      lines: [], readyByDate: "", shipDate: "", shipVia: "", notes: "",
+    };
+    setWorkOrders([w, ...workOrders]);
+    setActiveWOId(w.id);
+    goTab("work");
+    setWorkSubTab("make");
+  };
+
   const updateWO = (w) => {
     const cust = customers.find((c) => c.id === w.customerId);
     const before = workOrders.find((x) => x.id === w.id);
-    setWorkOrders(workOrders.map((x) => (x.id === w.id ? { ...w, customerName: cust?.company || "" } : x)));
+    setWorkOrders(workOrders.map((x) => (x.id === w.id ? { ...w, customerName: cust?.company || (w.kind === "make" ? "For stock" : "") } : x)));
     carryWorkOrderUp(before, w, { workOrders, salesOrders, setSalesOrders, setQuotes });
   };
   const deleteWO = (id) => {
@@ -15609,6 +15638,49 @@ export default function App() {
     setImportOpen(false);
   };
 
+  // The order screen and the order board, shared by Orders and (in the
+  // beta) the Work tab's Work Orders board.
+  const woDetailEl = activeWO ? (
+            <WorkOrderDetail me={deviceUser}
+            wo={activeWO} customers={customers} products={products} goals={goals} onGoalsChange={setGoals} sortLog={sortLog}
+            onCreateProduct={(np) => setProductsLogged([...products, np], { by: whoWorking })}
+            history={woHistory} onLog={(label) => logWOEvent(activeWO.id, label)}
+            updates={allCustomerUpdates.filter((u) => u.wo.id === activeWO.id && u.handled?.how !== "skipped")} sender={deviceUser} onCustomerUpdate={handleCustomerUpdate}
+            onScheduleMe={scheduleMe}
+            onChange={updateWO} onDelete={() => deleteWO(activeWO.id)} onBack={() => setActiveWOId(null)}
+            team={team} whoWorking={whoWorking} setWhoWorking={setWhoWorking} onAddTeamMember={addTeamMember}
+            onUpdateCustomerSpec={(customerId, patch) => setCustomers(customers.map((c) => (c.id === customerId ? { ...c, spec: { ...c.spec, ...patch } } : c)))}
+            onStopAndLog={startWork} onUpdateSort={updateSortEntry} runs={runs} workOrders={workOrders}
+          />
+  ) : null;
+  const woBoardEl = (boardWOs, onNewWO, onImportWO) => (
+            <WorkOrderBoard workOrders={boardWOs} customers={customers} products={products} goals={goals} onOpen={(id) => setActiveWOId(id)}
+              onReprioritize={(ids) => setWorkOrders(workOrders.map((w) => {
+                const k = ids.indexOf(w.id);
+                return k < 0 || w.priority === k ? w : { ...w, priority: k };
+              }))} onNew={onNewWO} onImport={onImportWO} onPushThrough={pushWOThrough}
+              onMove={(id, status, orderedIds) => {
+                // A move between columns shows up as a status change on
+                // its own. A drag within one only reorders the cards, which
+                // leaves no mark on the order worth describing, so say it.
+                const card = workOrders.find((w) => w.id === id);
+                const ok = card && status === "shipped" && card.status !== "shipped" ? shipGuard(card) : true;
+                if (!ok) return;
+                if (card && (card.status || "not_started") === status && orderedIds.indexOf(id) !== card.rank) logWOEvent(id, "Moved on the board");
+                setWorkOrders(workOrders.map((w) => {
+                // Every card in the destination column gets its position,
+                // so the order holds on every device, not just this one.
+                const rank = orderedIds.indexOf(w.id);
+                const moving = w.id === id && (w.status || "not_started") !== status;
+                if (rank < 0 || (w.rank === rank && !moving)) return w;
+                const next = { ...w, rank };
+                if (moving) Object.assign(next, { status }, status === "shipped" ? { shippedAt: w.shippedAt || new Date().toISOString() } : { shippedAt: "" }, ok === "labels" ? { labelsOn: true } : {});
+                return next;
+              }));
+              }}
+              onToggleStar={(id) => setWorkOrders(workOrders.map((w) => (w.id === id ? { ...w, starred: !w.starred } : w)))} />
+  );
+
   const tabs = [
     { id: "dashboard", label: "Dashboard", short: "Home", icon: LayoutGrid },
     { id: "week", label: "My Week", short: "Week", icon: ListChecks },
@@ -15625,7 +15697,23 @@ export default function App() {
   ];
 
   const [ordersSubTab, setOrdersSubTab] = useState("workorders");
-  const [workSubTab, setWorkSubTab] = useState("runs");
+  const [workSubTab, setWorkSubTab] = useState(() => {
+    try { return localStorage.getItem("gnws-beta-flow") === "1" ? "make" : "runs"; } catch { return "runs"; }
+  });
+  // Beta of the split between fulfillment (sold orders going out) and
+  // work orders (making stock items). Per device, off unless turned on in
+  // Settings, so the crew's screens stay as they are while it's tried.
+  const [betaFlow, _setBetaFlow] = useState(() => {
+    try { return localStorage.getItem("gnws-beta-flow") === "1"; } catch { return false; }
+  });
+  const setBetaFlow = (on) => {
+    _setBetaFlow(on);
+    try { localStorage.setItem("gnws-beta-flow", on ? "1" : "0"); } catch { /* private window */ }
+    if (on) setWorkSubTab("make");
+    else if (workSubTab === "make") setWorkSubTab("runs");
+  };
+  // A work order that makes stock rather than filling a sale.
+  const isMakeWO = (w) => w?.kind === "make";
   const [contactsSubTab, setContactsSubTab] = useState("customers");
   const [navMenuOpen, setNavMenuOpen] = useState(false);
 
@@ -15769,7 +15857,7 @@ export default function App() {
             )}
           </div>
         </div>
-        {!(tab === "orders" && ordersSubTab === "workorders" && activeWO) && (
+        {!((tab === "orders" && ordersSubTab === "workorders" && activeWO) || (tab === "work" && workSubTab === "make" && activeWO && isMakeWO(activeWO))) && (
           <nav className="max-w-6xl mx-auto px-4 gap-1 overflow-x-auto hidden sm:flex">
             {orderedTabs.map((t) => (
               <button
@@ -15800,7 +15888,7 @@ export default function App() {
           is hidden under `sm`, where it would need horizontal scrolling to
           reach half the app. Tab order still comes from the same
           user-reorderable list. */}
-      {!(tab === "orders" && ordersSubTab === "workorders" && activeWO) && (
+      {!((tab === "orders" && ordersSubTab === "workorders" && activeWO) || (tab === "work" && workSubTab === "make" && activeWO && isMakeWO(activeWO))) && (
         <nav
           className="sm:hidden fixed bottom-0 left-0 right-0 z-40 flex"
           style={{
@@ -15844,7 +15932,7 @@ export default function App() {
 
         {tab === "orders" && !(ordersSubTab === "workorders" && activeWO) && (
           <div className="flex items-center gap-2 mb-4">
-            {[["workorders", "Work Orders"], ["purchaseorders", "Purchase Orders"]].map(([id, label]) => (
+            {[["workorders", betaFlow ? "Fulfillment" : "Work Orders"], ["purchaseorders", "Purchase Orders"]].map(([id, label]) => (
               <button
                 key={id} onClick={() => setOrdersSubTab(id)}
                 className="px-3 py-1.5 rounded-sm text-xs"
@@ -15856,45 +15944,7 @@ export default function App() {
           </div>
         )}
         {tab === "orders" && ordersSubTab === "workorders" && (
-          activeWO ? (
-            <WorkOrderDetail me={deviceUser}
-              wo={activeWO} customers={customers} products={products} goals={goals} onGoalsChange={setGoals} sortLog={sortLog}
-              onCreateProduct={(np) => setProductsLogged([...products, np], { by: whoWorking })}
-              history={woHistory} onLog={(label) => logWOEvent(activeWO.id, label)}
-              updates={allCustomerUpdates.filter((u) => u.wo.id === activeWO.id && u.handled?.how !== "skipped")} sender={deviceUser} onCustomerUpdate={handleCustomerUpdate}
-              onScheduleMe={scheduleMe}
-              onChange={updateWO} onDelete={() => deleteWO(activeWO.id)} onBack={() => setActiveWOId(null)}
-              team={team} whoWorking={whoWorking} setWhoWorking={setWhoWorking} onAddTeamMember={addTeamMember}
-              onUpdateCustomerSpec={(customerId, patch) => setCustomers(customers.map((c) => (c.id === customerId ? { ...c, spec: { ...c.spec, ...patch } } : c)))}
-              onStopAndLog={startWork} onUpdateSort={updateSortEntry} runs={runs} workOrders={workOrders}
-            />
-          ) : (
-            <WorkOrderBoard workOrders={workOrders} customers={customers} products={products} goals={goals} onOpen={(id) => setActiveWOId(id)}
-              onReprioritize={(ids) => setWorkOrders(workOrders.map((w) => {
-                const k = ids.indexOf(w.id);
-                return k < 0 || w.priority === k ? w : { ...w, priority: k };
-              }))} onNew={newWorkOrder} onImport={() => setImportOpen(true)} onPushThrough={pushWOThrough}
-              onMove={(id, status, orderedIds) => {
-                // A move between columns shows up as a status change on
-                // its own. A drag within one only reorders the cards, which
-                // leaves no mark on the order worth describing, so say it.
-                const card = workOrders.find((w) => w.id === id);
-                const ok = card && status === "shipped" && card.status !== "shipped" ? shipGuard(card) : true;
-                if (!ok) return;
-                if (card && (card.status || "not_started") === status && orderedIds.indexOf(id) !== card.rank) logWOEvent(id, "Moved on the board");
-                setWorkOrders(workOrders.map((w) => {
-                // Every card in the destination column gets its position,
-                // so the order holds on every device, not just this one.
-                const rank = orderedIds.indexOf(w.id);
-                const moving = w.id === id && (w.status || "not_started") !== status;
-                if (rank < 0 || (w.rank === rank && !moving)) return w;
-                const next = { ...w, rank };
-                if (moving) Object.assign(next, { status }, status === "shipped" ? { shippedAt: w.shippedAt || new Date().toISOString() } : { shippedAt: "" }, ok === "labels" ? { labelsOn: true } : {});
-                return next;
-              }));
-              }}
-              onToggleStar={(id) => setWorkOrders(workOrders.map((w) => (w.id === id ? { ...w, starred: !w.starred } : w)))} />
-          )
+          activeWO ? woDetailEl : woBoardEl(betaFlow ? workOrders.filter((w) => !isMakeWO(w)) : workOrders, newWorkOrder, () => setImportOpen(true))
         )}
         {tab === "orders" && ordersSubTab === "purchaseorders" && (
           <ReceivingTab
@@ -15921,19 +15971,30 @@ export default function App() {
             team={team} onAddTeamMember={addTeamMember} onRemoveTeamMember={removeTeamMember}
             goals={goals} onGoalsChange={setGoals}
             onResetTabOrder={resetTabOrder}
+            betaFlow={betaFlow} onBetaFlow={setBetaFlow}
             onClose={() => setSettingsOpen(false)}
           />
         )}
 
-        {tab === "work" && (
+        {tab === "work" && !(workSubTab === "make" && activeWO && isMakeWO(activeWO)) && (
           <div className="flex gap-2 mb-4">
-            {[["runs", "Runs"], ["log", "Work log"]].map(([id, label]) => (
+            {[...(betaFlow ? [["make", "Work Orders"]] : []), ["runs", "Runs"], ["log", "Work log"]].map(([id, label]) => (
               <button key={id} onClick={() => setWorkSubTab(id)} className="px-3 py-1.5 rounded-sm text-xs"
                 style={{ fontFamily: MONO, background: workSubTab === id ? C.ink : "transparent", color: workSubTab === id ? "#fff" : C.faint, border: `1px solid ${workSubTab === id ? C.ink : C.kraftDark}` }}>
                 {label}
               </button>
             ))}
           </div>
+        )}
+        {tab === "work" && workSubTab === "make" && betaFlow && (
+          activeWO && isMakeWO(activeWO) ? woDetailEl : (
+            <>
+              <div className="text-xs mb-3" style={{ color: C.faint }}>
+                Beta. Work orders here make stock items. Sold orders going out are on Orders, Fulfillment.
+              </div>
+              {woBoardEl(workOrders.filter(isMakeWO), newMakeWorkOrder, null)}
+            </>
+          )
         )}
         {tab === "work" && workSubTab === "log" && (
           <WorkLogView
