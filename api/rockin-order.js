@@ -42,7 +42,7 @@ async function download(url) {
   if (buf.subarray(0, 4).toString() === "%PDF") type = "application/pdf";
   else if (buf[0] === 0x89 && buf[1] === 0x50) type = "image/png";
   else if (buf[0] === 0xff && buf[1] === 0xd8) type = "image/jpeg";
-  return { buf, type };
+  return { buf, type, url };
 }
 
 // Labels live in the same public bucket as work order photos.
@@ -56,6 +56,16 @@ async function saveLabel(file) {
   });
   if (!r.ok) throw new Error(`saving the label: HTTP ${r.status} ${await r.text()}`);
   return `${SB_URL}/storage/v1/object/public/wo-photos/${path}`;
+}
+
+// The bucket only takes PDFs once Ero allows that type on it. Until then
+// (or if saving fails) the label links to the copy Zapier made of the
+// attachment, so the crew can still print it.
+async function keepLabel(file) {
+  try { return await saveLabel(file); } catch (e) {
+    console.error(`[rockin-order] label not saved to storage, using the Zapier copy: ${e.message}`);
+    return file.url;
+  }
 }
 
 async function readEmail({ subject, text, files }) {
@@ -121,7 +131,7 @@ export async function POST(request) {
     for (const l of Array.isArray(read.labels) ? read.labels : []) {
       const f = files[Number(l.attachment)];
       if (!f) continue;
-      labels.push({ labelUrl: dryRun ? "(not saved in a dry run)" : await saveLabel(f), carrier: l.carrier || "", trackingNumber: String(l.trackingNumber || "").replace(/\s+/g, "") });
+      labels.push({ labelUrl: dryRun ? "(not saved in a dry run)" : await keepLabel(f), carrier: l.carrier || "", trackingNumber: String(l.trackingNumber || "").replace(/\s+/g, "") });
     }
 
     let result;
