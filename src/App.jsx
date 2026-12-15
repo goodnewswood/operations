@@ -1232,7 +1232,7 @@ function importedWOTitle({ who, lines, products }) {
   const product = (products || []).find((p) => p.id === first.productId);
   const unit = first.displayUnit || "sf";
   const qty = convertQty(product, first.qtySF, "sf", unit);
-  const rounded = Math.round(qty * 100) / 100;
+  const rounded = nominal(qty);
   const more = (lines || []).length > 1 ? ` +${lines.length - 1} more` : "";
   return [surname, `${rounded} ${unitLabel(unit)}`, `${basicItemName(product, first.desc)}${more}`]
     .filter(Boolean).join(" · ");
@@ -1416,6 +1416,13 @@ const resolveRawProduct = (entry, products) => {
   return null;
 };
 const today = () => new Date().toISOString().slice(0, 10);
+// Unit conversions leave crumbs like 999.99 SF for a 1,000 SF unit. A
+// quantity that's a hair off a whole number shows as the whole number.
+const nominal = (n) => {
+  const v = Number(n) || 0;
+  const whole = Math.round(v);
+  return Math.abs(v - whole) <= Math.max(0.02, Math.abs(v) * 0.00002) ? whole : Math.round(v * 100) / 100;
+};
 const num = (n, d = 0) => (Number(n) || 0).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 const money = (n) => (Number(n) || 0).toLocaleString("en-US", { style: "currency", currency: "USD" });
 
@@ -1560,7 +1567,7 @@ const Btn = ({ children, onClick, kind = "ghost", title, disabled, big }) => {
 function UnitSwitchInput({ product, value, canonicalUnit, onChange, displayUnit, onDisplayUnitChange, width = 90 }) {
   const units = unitsFor(product);
   const shown = convertQty(product, value, canonicalUnit, displayUnit);
-  const shownRounded = Number.isFinite(shown) ? Math.round(shown * 100) / 100 : "";
+  const shownRounded = Number.isFinite(shown) ? nominal(shown) : "";
   return (
     <div className="flex items-center gap-1">
       <input
@@ -8043,7 +8050,7 @@ function PackingSlipPrintView({ wo, customer, products, onClose }) {
    any notes, so nobody has to flip back to the app on the floor. */
 
 const PRINT_UNIT_ORDER = ["sf", "board", "plank", "box", "pallet", "gal", "qt"];
-const fmtConv = (n) => (Math.round((Number(n) || 0) * 100) / 100).toLocaleString("en-US", { maximumFractionDigits: 2 });
+const fmtConv = (n) => nominal(n).toLocaleString("en-US", { maximumFractionDigits: 2 });
 
 // Spec now lives per line item rather than per customer, so the printed
 // sheet shows it next to the item the crew is actually working on.
