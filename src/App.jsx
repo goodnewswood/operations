@@ -12080,10 +12080,36 @@ function ScheduleTab({ schedule, onChange, team, workOrders, me, onOpenWO }) {
   );
 }
 
+// One line per change on a shift: "Tommy, 4:12 PM: in 7:30 AM → 7:00 AM".
+function shiftEditText(e) {
+  const v = (x) => {
+    if (e.field === "lunch") return x ? "no lunch" : "30 min lunch";
+    if (e.field === "person") return x || "nobody";
+    return x ? fmtClock(x) : "not set";
+  };
+  const what = e.field === "lunch" ? "lunch" : e.field === "person" ? "person" : e.field === "in" ? "in" : "out";
+  return `${e.by}, ${new Date(e.at).toLocaleString([], { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" })}: ${what} ${v(e.from)} → ${v(e.to)}`;
+}
+function ShiftEdits({ shift }) {
+  const edits = shift.edits || [];
+  if (!edits.length) return null;
+  return (
+    <div className="mt-1 space-y-0.5">
+      {edits.map((e, i) => (
+        <div key={i} className="text-xs" style={{ fontFamily: MONO, color: C.faint }}>
+          <Pencil size={10} className="inline mr-1" />{shiftEditText(e)}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAddTeamMember, runGrouped, haul, onHaulChange, drives, onDrivesChange, sortLog, workOrders, onUpdateSort, onPatchSort, onOpenWO, me }) {
   const [view, setView] = useState("clock");
-  const [day, setDay] = useState(today());
+  const [day, setDay] = useState(localToday());
   const [editingId, setEditingId] = useState(null);
+  // Fixing one of your own shifts from the clock screen: { id, in, out, lunch }.
+  const [myEdit, setMyEdit] = useState(null);
 
   const openShifts = shifts.filter((s) => !s.clockOut);
   const now = useNow(openShifts.length > 0);
@@ -12130,8 +12156,28 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
     }));
   };
 
+  /* Every change to a clock time is written on the shift (Ero, Dec 14):
+     who changed what, from what, to what, and when. People can fix their
+     own times from the clock screen, and the lead sees the record. A field
+     typed into a few times in a row by the same person is one entry. */
+  const EDIT_FIELDS = { clockIn: "in", clockOut: "out", person: "person", noLunch: "lunch" };
   const updateShift = (id, patch) =>
-    onChange(shifts.map((s) => (s.id === id ? { ...s, ...patch, edited: true } : s)));
+    onChange(shifts.map((s) => {
+      if (s.id !== id) return s;
+      const by = me || whoWorking || "someone";
+      const at = new Date().toISOString();
+      let edits = [...(s.edits || [])];
+      for (const [field, label] of Object.entries(EDIT_FIELDS)) {
+        if (!(field in patch) || patch[field] === s[field]) continue;
+        const last = edits[edits.length - 1];
+        if (last && last.field === label && last.by === by && Date.now() - Date.parse(last.at) < 120000) {
+          edits[edits.length - 1] = { ...last, to: patch[field], at };
+        } else {
+          edits.push({ at, by, field: label, from: s[field] ?? null, to: patch[field] ?? null });
+        }
+      }
+      return { ...s, ...patch, edited: true, edits };
+    }));
   const removeShift = (id) => onChange(shifts.filter((s) => s.id !== id));
   const addManual = (person, forDay) => {
     const start = new Date(`${forDay}T08:00:00`);
@@ -12231,7 +12277,7 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
   /* ---- Clock view: the crew-facing screen ---- */
   const ClockView = () => {
     const mineToday = shifts
-      .filter((s) => s.person === whoWorking && s.clockIn && localDay(s.clockIn) === today())
+      .filter((s) => s.person === whoWorking && s.clockIn && localDay(s.clockIn) === localToday())
       .sort((a, b) => new Date(b.clockIn) - new Date(a.clockIn));
     const todaySec = mineToday.reduce((sum, s) => sum + shiftSeconds(s, now), 0);
     const onBreakNow = mineOpen && isOnBreak(mineOpen);
@@ -12328,15 +12374,72 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
           <div className="rounded-sm p-4" style={{ background: C.panel, border: `1px solid ${C.kraftDark}` }}>
             <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 8 }}>My shifts today</div>
             <div className="space-y-1.5">
-              {mineToday.map((s) => (
-                <div key={s.id} className="flex justify-between items-center px-3 py-2 rounded-sm text-sm" style={{ background: C.paper }}>
-                  <span style={{ fontFamily: MONO }}>
-                    {fmtClock(s.clockIn)} – {s.clockOut ? fmtClock(s.clockOut) : "now"}
-                    {(s.breaks || []).length > 0 && <span style={{ color: C.faint }}> · {(s.breaks || []).length} break</span>}
-                  </span>
-                  <span style={{ fontFamily: MONO, fontWeight: 700 }}>{fmtDuration(shiftSeconds(s, now))}</span>
-                </div>
-              ))}
+              {mineToday.map((s) => {
+                const open = myEdit?.id === s.id;
+                const hhmm = (iso) => (iso ? toLocalInput(iso).slice(11, 16) : "");
+                const atTime = (iso, t) => {
+                  if (!t) return null;
+                  const d = toLocalInput(iso || s.clockIn).slice(0, 10);
+                  return fromLocalInput(`${d}T${t}`);
+                };
+                const save = () => {
+                  const patch = {};
+                  const inIso = atTime(s.clockIn, myEdit.in);
+                  if (inIso && inIso !== s.clockIn) patch.clockIn = inIso;
+                  if (s.clockOut) {
+                    const outIso = atTime(s.clockOut, myEdit.out);
+                    if (outIso && outIso !== s.clockOut) patch.clockOut = outIso;
+                  }
+                  const noLunch = !myEdit.lunch;
+                  if (noLunch !== !!s.noLunch) Object.assign(patch, noLunch ? { noLunch: true } : { noLunch: false, autoLunch: true });
+                  if ((patch.clockOut || s.clockOut) && new Date(patch.clockOut || s.clockOut) <= new Date(patch.clockIn || s.clockIn)) return;
+                  if (Object.keys(patch).length) updateShift(s.id, patch);
+                  setMyEdit(null);
+                };
+                return (
+                  <div key={s.id} className="px-3 py-2 rounded-sm text-sm" style={{ background: C.paper }}>
+                    <div className="flex justify-between items-center gap-2">
+                      <span style={{ fontFamily: MONO }}>
+                        {fmtClock(s.clockIn)} – {s.clockOut ? fmtClock(s.clockOut) : "now"}
+                        {(s.breaks || []).length > 0 && <span style={{ color: C.faint }}> · {(s.breaks || []).length} break</span>}
+                      </span>
+                      <span className="flex items-center gap-2">
+                        <span style={{ fontFamily: MONO, fontWeight: 700 }}>{fmtDuration(shiftSeconds(s, now))}</span>
+                        <button
+                          onClick={() => setMyEdit(open ? null : { id: s.id, in: hhmm(s.clockIn), out: hhmm(s.clockOut), lunch: !s.noLunch })}
+                          className="opacity-60 hover:opacity-100 p-1" title="Fix my time" aria-label="Fix my time"
+                        >
+                          <Pencil size={14} />
+                        </button>
+                      </span>
+                    </div>
+                    {open && (
+                      <div className="mt-2 pt-2" style={{ borderTop: `1px solid ${C.kraft}` }}>
+                        <div className="flex flex-wrap items-end gap-2">
+                          <Field label="Clocked in" w={130}>
+                            <input type="time" style={inputStyle} value={myEdit.in} onChange={(e) => setMyEdit({ ...myEdit, in: e.target.value })} />
+                          </Field>
+                          {s.clockOut && (
+                            <Field label="Clocked out" w={130}>
+                              <input type="time" style={inputStyle} value={myEdit.out} onChange={(e) => setMyEdit({ ...myEdit, out: e.target.value })} />
+                            </Field>
+                          )}
+                        </div>
+                        <label className="flex items-center gap-2 mt-2 text-sm">
+                          <input type="checkbox" checked={myEdit.lunch} onChange={(e) => setMyEdit({ ...myEdit, lunch: e.target.checked })} />
+                          I took a 30 min lunch
+                        </label>
+                        <div className="flex items-center gap-2 mt-2">
+                          <Btn kind="moss" onClick={save}><Check size={13} /> Save</Btn>
+                          <Btn onClick={() => setMyEdit(null)}>Cancel</Btn>
+                          <span className="text-xs" style={{ color: C.faint }}>Changes are recorded with your name.</span>
+                        </div>
+                      </div>
+                    )}
+                    <ShiftEdits shift={s} />
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
@@ -12359,7 +12462,7 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
             <input type="date" style={inputStyle} value={day} onChange={(e) => setDay(e.target.value)} />
           </Field>
           <Btn onClick={() => setDay(addDays(day, -1))}>← Prev</Btn>
-          <Btn onClick={() => setDay(today())}>Today</Btn>
+          <Btn onClick={() => setDay(localToday())}>Today</Btn>
           <Btn onClick={() => setDay(addDays(day, 1))}>Next →</Btn>
         </div>
 
@@ -12412,6 +12515,7 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
                           <button onClick={() => removeShift(s.id)} className="opacity-40 hover:opacity-100" title="Delete"><Trash2 size={13} /></button>
                         </div>
                       </div>
+                      {(s.edits || []).length > 0 && <div className="px-4 pb-2 -mt-1"><ShiftEdits shift={s} /></div>}
 
                       {editing && (
                         <div className="px-4 pb-4 pt-1" style={{ background: C.paper }}>
@@ -12532,7 +12636,7 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
             <input type="date" style={inputStyle} value={day} onChange={(e) => setDay(e.target.value)} />
           </Field>
           <Btn onClick={() => setDay(addDays(day, -7))}>← Prev week</Btn>
-          <Btn onClick={() => setDay(today())}>This week</Btn>
+          <Btn onClick={() => setDay(localToday())}>This week</Btn>
           <Btn onClick={() => setDay(addDays(day, 7))}>Next week →</Btn>
           <Btn onClick={copyPayroll}><ClipboardList size={13} /> Copy for payroll</Btn>
         </div>
@@ -12555,7 +12659,7 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
                 <tr style={{ background: C.kraft }}>
                   <th className="text-left px-3 py-2" style={{ fontFamily: MONO, fontSize: 11, color: C.faint, whiteSpace: "nowrap" }}>PERSON</th>
                   {days.map((d) => (
-                    <th key={d} className="px-2 py-2" style={{ fontFamily: MONO, fontSize: 11, color: d === today() ? C.ink : C.faint, whiteSpace: "nowrap" }}>
+                    <th key={d} className="px-2 py-2" style={{ fontFamily: MONO, fontSize: 11, color: d === localToday() ? C.ink : C.faint, whiteSpace: "nowrap" }}>
                       {dayLabel(d)}
                     </th>
                   ))}
