@@ -32,6 +32,10 @@ one database, so a change in either shows up in both.
   - Neither asks for an access code: Ero wants everyone able to use them without one.
     Both only accept requests whose Origin/Referer is the app's own site
     (`fromTheApp`). Don't add a code back unless Ero asks.
+  - `POST /api/rockin-order`: Rockin' Wood (Tye) order emails to info@ethicawood.com, posted by
+    the private Zapier workflow "Rockin' Wood orders to GNWS Ops". Needs `ROCKIN_HOOK_KEY` (sent as
+    `?key=`). Claude reads the email; new orders go in via `enterRockinOrder()`, label-only emails via
+    `attachRockinLabels()`. `?dry=1` reads without writing.
   - `POST /api/shopify-order`: Shopify `orders/create` webhook, verified by HMAC with
     `SHOPIFY_WEBHOOK_SECRET`, entered through `enterOrder()`. `GET` is a health check.
 
