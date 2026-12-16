@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import jsQR from "jsqr";
 import { jsPDF } from "jspdf";
+import QRCodeLib from "qrcode";
 import { linePaintColor, linePaintNeed, paintStatus, paintNeeds, lowStock } from "./stock.js";
 import { DeliveryView } from "./DeliveryPage.jsx";
 import { UnitTruck } from "./UnitTruck.jsx";
@@ -86,6 +87,7 @@ const KEY = {
   equipment: "gnws-shared-equipment-v1", // Vehicles & equipment: each one, its service log, problems and schedule
   sops: "gnws-shared-sops-v1", // SOPs: sections and the procedures in them
   drives: "gnws-shared-drives-v1", // Driving for work: miles and hours we pay people back for
+  reorders: "gnws-shared-reorders-v1", // Asks from the red reorder cards: open, ordered, received
   // GNWS Office owns these. Ops loads them only so a work order edit can
   // carry its dates and customer up to them (see carryWorkOrderUp).
   quotes: "gnws-shared-quotes-v1",
@@ -1377,6 +1379,219 @@ function ReorderButton({ product, onOrdered, big }) {
       {/* So two people don't both order the same box of masks. */}
       {last && <span style={{ fontFamily: MONO, fontSize: 10.5, color: C.faint, whiteSpace: "nowrap" }}>last {last}</span>}
     </span>
+  );
+}
+
+/* ---------------- Reorder cards (Ero, Dec 16) ----------------
+   A red-topped 4 x 3 inch card hangs on each supply's bin at its reorder
+   point. Whoever takes the last one scans it with the phone's own camera,
+   which opens this app straight to a one-tap Reorder screen for that item.
+   The request lands in Inventory for whoever buys, and Slack gets a note
+   right away. When the order comes in, the card goes back on the bin.
+
+   Cards always point at the live site, so a card printed from a laptop
+   running the app locally still works on the shop floor. The QR has to be
+   a real URL for the phone's camera to open it, which is too long for the
+   tiny version-1 QR the unit labels use, so these use the qrcode package. */
+const LIVE_APP = "https://gnws.vercel.app";
+const reorderCardUrl = (p) => `${LIVE_APP}/?reorder=${encodeURIComponent(p.id)}`;
+// Still waiting on someone: asked for, or ordered and not here yet.
+const REORDER_OPEN = ["open", "ordered"];
+const openReorderFor = (reorders, productId) =>
+  (reorders || []).find((r) => r.productId === productId && REORDER_OPEN.includes(r.status)) || null;
+const shortDay = (iso) => (iso ? new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "");
+
+// Six cards to a letter page, 2 across and 3 down, with dotted cut lines.
+// Drawn straight into the PDF so they print at true size from any phone.
+function reorderCardsPdf(items) {
+  const W = 4, H = 3, PW = 8.5, PH = 11;
+  const mx = (PW - 2 * W) / 2, my = (PH - 3 * H) / 2;
+  const pdf = new jsPDF({ unit: "in", format: "letter", orientation: "portrait" });
+  items.forEach((p, i) => {
+    if (i > 0 && i % 6 === 0) pdf.addPage("letter", "portrait");
+    const slot = i % 6;
+    const x = mx + (slot % 2) * W, y = my + Math.floor(slot / 2) * H;
+    const pad = 0.15, band = 0.55;
+    pdf.setDrawColor(187, 187, 187); pdf.setLineWidth(0.006);
+    pdf.setLineDashPattern([0.03, 0.03], 0); pdf.rect(x, y, W, H); pdf.setLineDashPattern([], 0);
+    // Red band across the top, so a card is easy to spot on a full shelf.
+    pdf.setFillColor(200, 16, 46); pdf.rect(x, y, W, band, "F");
+    pdf.setTextColor(255, 255, 255);
+    pdf.setFont("helvetica", "bold"); pdf.setFontSize(17); pdf.text("REORDER", x + pad, y + 0.36);
+    pdf.setFontSize(9.5);
+    pdf.text("Took the last one?", x + W - pad, y + 0.24, { align: "right" });
+    pdf.text("Scan me.", x + W - pad, y + 0.40, { align: "right" });
+    // QR on the right.
+    const qs = 1.35, qx = x + W - pad - qs, qy = y + H - 0.42 - qs;
+    try {
+      const { modules } = QRCodeLib.create(reorderCardUrl(p), { errorCorrectionLevel: "M" });
+      const n = modules.size, cell = qs / n;
+      pdf.setFillColor(0, 0, 0);
+      for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+        if (modules.get(r, c)) pdf.rect(qx + c * cell, qy + r * cell, cell * 1.02, cell * 1.02, "F");
+      }
+    } catch (e) { /* a card with no code still says what to reorder */ }
+    // What it is and how we buy it, on the left.
+    const tx = x + pad, tw = qx - tx - 0.1;
+    let ty = y + band + 0.3;
+    pdf.setTextColor(0, 0, 0); pdf.setFont("helvetica", "bold"); pdf.setFontSize(12.5);
+    pdf.splitTextToSize(p.name || p.sku || "", tw).slice(0, 2).forEach((ln) => { pdf.text(ln, tx, ty); ty += 0.2; });
+    ty += 0.08;
+    const qty = Number(p.reorderQty) > 0 ? `${p.reorderQty} ${p.unitLabel || ""}`.trim() : "";
+    [["SKU", p.sku], ["Vendor", p.reorderVendor], ["Order", qty], ["Shelf", p.shelfSpot]].forEach(([label, val]) => {
+      pdf.setFont("helvetica", "normal"); pdf.setFontSize(7.5); pdf.setTextColor(85, 85, 85); pdf.text(label, tx, ty);
+      if (val) {
+        pdf.setFont("helvetica", "bold"); pdf.setFontSize(9); pdf.setTextColor(0, 0, 0);
+        pdf.text(pdf.splitTextToSize(String(val), tw - 0.48)[0], tx + 0.48, ty);
+      } else {
+        pdf.setDrawColor(153, 153, 153); pdf.line(tx + 0.48, ty + 0.02, tx + tw, ty + 0.02);
+      }
+      ty += 0.2;
+    });
+    pdf.setFillColor(242, 242, 242); pdf.rect(x + 0.02, y + H - 0.32, W - 0.04, 0.3, "F");
+    pdf.setFont("helvetica", "bold"); pdf.setFontSize(8); pdf.setTextColor(0, 0, 0);
+    pdf.text("Scan, tap Reorder, then drop this card in the red box.", x + W / 2, y + H - 0.13, { align: "center" });
+  });
+  return pdf;
+}
+
+/* What the phone shows after a card is scanned. One big button, because
+   it's being tapped with dusty hands. If someone already asked for this
+   item and it hasn't come in, it says so instead of asking twice. */
+function ReorderScanModal({ product, reorders, team, me, onPickMe, onRequest, onClose }) {
+  const [note, setNote] = useState("");
+  const [who, setWho] = useState(me || "");
+  const [done, setDone] = useState(false);
+  const open = product ? openReorderFor(reorders, product.id) : null;
+  const qty = product && Number(product.reorderQty) > 0 ? `${product.reorderQty} ${product.unitLabel || ""}`.trim() : "";
+  const big = { fontSize: 15, lineHeight: 1.4 };
+  return (
+    <div className="fixed inset-0 z-50 overflow-auto p-4" style={{ background: "rgba(34,29,25,0.6)" }}>
+      <div className="rounded-sm w-full max-w-md mx-auto my-8 overflow-hidden" style={{ background: C.panel }}>
+        <div className="flex items-center justify-between px-5 py-3" style={{ background: "#C8102E", color: "#fff" }}>
+          <div style={{ fontWeight: 900, fontSize: 18, letterSpacing: "0.04em" }}>REORDER</div>
+          <button onClick={onClose} aria-label="Close" style={{ color: "#fff" }}><X size={20} /></button>
+        </div>
+        <div className="p-5">
+          {!product ? (
+            <div style={big}>This card's item isn't in GNWS Ops anymore. Let Ero know so he can print a new one.</div>
+          ) : (
+            <>
+              <div style={{ fontWeight: 800, fontSize: 18 }}>{product.name}</div>
+              <div className="text-xs mb-3" style={{ fontFamily: MONO, color: C.faint }}>
+                {product.sku} · {num(Number(product.onHand) || 0)} {product.unitLabel || "ea"} on hand
+                {product.shelfSpot ? ` · ${product.shelfSpot}` : ""}
+              </div>
+              {done ? (
+                <div style={big}>
+                  <div style={{ fontWeight: 800, marginBottom: 6 }}>Got it, thanks.</div>
+                  It's on the reorder list. Drop the card in the red box, and it goes back on the bin when the new ones come in.
+                </div>
+              ) : open ? (
+                <div style={big}>
+                  <div style={{ fontWeight: 800, marginBottom: 6 }}>
+                    {open.status === "ordered" ? `Already ordered on ${shortDay(open.orderedAt)}.` : "Already asked for."}
+                  </div>
+                  {open.by || "Someone"} asked on {shortDay(open.at)}, so there's nothing more to do. Drop the card in the red box.
+                </div>
+              ) : (
+                <>
+                  {qty && <div className="text-sm mb-3">We usually order <b>{qty}</b>{product.reorderVendor ? ` from ${product.reorderVendor}` : ""}.</div>}
+                  {!me && (
+                    <Field label="Who's asking">
+                      <div className="flex flex-wrap gap-1.5 mt-1">
+                        {(team || []).map((name) => (
+                          <button
+                            key={name} onClick={() => setWho(name)}
+                            className="px-3 py-2 rounded-sm text-sm"
+                            style={{ background: who === name ? C.ink : "#fff", color: who === name ? "#fff" : C.ink, border: `1px solid ${who === name ? C.ink : C.kraftDark}` }}
+                          >
+                            {name}
+                          </button>
+                        ))}
+                      </div>
+                    </Field>
+                  )}
+                  <Field label="Note (optional)">
+                    <input style={inputStyle} value={note} placeholder="e.g. need it by Friday" onChange={(e) => setNote(e.target.value)} />
+                  </Field>
+                  <button
+                    onClick={() => {
+                      if (who && who !== me) onPickMe(who);
+                      onRequest({ product, by: who, note: note.trim() });
+                      setDone(true);
+                    }}
+                    className="w-full mt-4 py-4 rounded-sm"
+                    style={{ background: "#C8102E", color: "#fff", fontWeight: 900, fontSize: 18 }}
+                  >
+                    Reorder it
+                  </button>
+                </>
+              )}
+            </>
+          )}
+          {(done || open || !product) && (
+            <div className="mt-4"><Btn big kind="primary" onClick={onClose}>Done</Btn></div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* The list of asks waiting on someone to buy, at the top of Inventory.
+   Mark ordered once it's bought, then Got it in when it arrives. */
+function ReorderRequests({ reorders, products, onChange, onOrdered, me }) {
+  const [justIn, setJustIn] = useState("");
+  const waiting = (reorders || []).filter((r) => REORDER_OPEN.includes(r.status))
+    .slice().sort((a, b) => (a.at || "").localeCompare(b.at || ""));
+  if (!waiting.length && !justIn) return null;
+  const patch = (id, p) => onChange((reorders || []).map((r) => (r.id === id ? { ...r, ...p } : r)));
+  const now = () => new Date().toISOString();
+  return (
+    <div className="rounded-sm p-3 mb-3" style={{ background: C.panel, border: `2px solid #C8102E` }}>
+      <div style={{ fontFamily: MONO, fontSize: 10, color: "#C8102E", letterSpacing: "0.08em", fontWeight: 800, marginBottom: 6 }}>
+        REORDER REQUESTS · {waiting.length}
+      </div>
+      {justIn && (
+        <div className="text-sm mb-2 px-2 py-1.5 rounded-sm" style={{ background: C.paper }}>
+          {justIn} <button className="underline text-xs ml-1" onClick={() => setJustIn("")}>OK</button>
+        </div>
+      )}
+      <div className="space-y-2">
+        {waiting.map((r) => {
+          const p = products.find((x) => x.id === r.productId);
+          const qty = p && Number(p.reorderQty) > 0 ? `${p.reorderQty} ${p.unitLabel || ""}`.trim() : "";
+          return (
+            <div key={r.id} className="flex flex-wrap items-center gap-2 text-sm pb-2" style={{ borderBottom: `1px solid ${C.kraft}` }}>
+              <div className="flex-1" style={{ minWidth: 180 }}>
+                <div style={{ fontWeight: 700 }}>{p?.name || r.name} <span style={{ fontFamily: MONO, fontSize: 11, color: C.faint }}>{p?.sku || r.sku}</span></div>
+                <div className="text-xs" style={{ color: C.faint }}>
+                  {r.status === "ordered" ? `Ordered ${shortDay(r.orderedAt)}${r.orderedBy ? ` by ${r.orderedBy}` : ""}` : `Asked ${shortDay(r.at)} by ${r.by || "someone"}`}
+                  {qty ? ` · usually ${qty}` : ""}{p?.reorderVendor ? ` · ${p.reorderVendor}` : ""}
+                  {r.note ? ` · "${r.note}"` : ""}
+                </div>
+              </div>
+              {r.status === "open" && p && <ReorderButton product={p} onOrdered={(t) => onOrdered(p, t)} />}
+              {r.status === "open" ? (
+                <Btn onClick={() => patch(r.id, { status: "ordered", orderedAt: now(), orderedBy: me || "" })}><ShoppingCart size={13} /> Mark ordered</Btn>
+              ) : (
+                <Btn onClick={() => {
+                  patch(r.id, { status: "received", receivedAt: now(), receivedBy: me || "" });
+                  setJustIn(`${p?.name || r.name} is in. Hang its reorder card back on the bin.`);
+                }}><Check size={13} /> Got it in</Btn>
+              )}
+              <button
+                title="Cancel this request" className="opacity-40 hover:opacity-100"
+                onClick={() => patch(r.id, { status: "cancelled", cancelledAt: now(), cancelledBy: me || "" })}
+              >
+                <X size={15} />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 const isService = (p) => p?.category === "service";
@@ -6611,6 +6826,19 @@ function InventoryDetail({ product, products, invLog, onChange, onBack, onDelete
                   : "Reorder opens this page. Amazon links go straight into the cart."}
               </span>
             </div>
+            {/* For the red reorder card that hangs on this item's bin. */}
+            <div className="grid gap-2 sm:grid-cols-2 mt-2">
+              <Field label="Vendor and part #">
+                <input style={inputStyle} value={p.reorderVendor || ""} placeholder="e.g. Uline S-797" onChange={(e) => update({ reorderVendor: e.target.value })} />
+              </Field>
+              <Field label="Shelf spot">
+                <input style={inputStyle} value={p.shelfSpot || ""} placeholder="e.g. Packing shelf, bin 3" onChange={(e) => update({ shelfSpot: e.target.value })} />
+              </Field>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 mt-1.5">
+              <Btn onClick={() => reorderCardsPdf([p]).save(`reorder-card-${p.sku || p.id}.pdf`)}><QrCode size={14} /> Print reorder card</Btn>
+              <span className="text-xs" style={{ color: C.faint }}>A red 4 x 3 inch card for the bin. Scanning it with a phone camera asks for a reorder.</span>
+            </div>
           </div>
         )}
 
@@ -7080,7 +7308,7 @@ function speciesOf(p) {
   return ["wood", "milled"].includes(p?.category || "wood") ? "rw" : "other";
 }
 
-function InventoryTab({ products, onChange, invLog, activeId, setActiveId, workOrders = [] }) {
+function InventoryTab({ products, onChange, invLog, activeId, setActiveId, workOrders = [], reorders = [], onReordersChange, me }) {
   const [group, setGroup] = useState("all");
   const [species, setSpecies] = useState("all");
   const [pinnedId, setPinnedId] = useState(null);
@@ -7295,9 +7523,25 @@ function InventoryTab({ products, onChange, invLog, activeId, setActiveId, workO
         <div className="flex gap-2">
           <Btn onClick={() => setCountEntryOpen(true)}><ClipboardList size={14} /> Enter counts</Btn>
           <Btn onClick={() => setCountSheetOpen(true)}><Printer size={14} /> Count sheet</Btn>
+          {/* Red reorder cards for every shelf item on this tab, six to a page. */}
+          <Btn
+            title="Print red reorder cards for the shelf items on this tab"
+            onClick={() => {
+              const items = filtered.filter((p) => isReorderable(p) && !p.archived);
+              if (!items.length) { window.alert("No shelf items here. Reorder cards are for packaging, supplies, gear, blades and one-time items."); return; }
+              reorderCardsPdf(items).save(`reorder-cards-${today()}.pdf`);
+            }}
+          >
+            <QrCode size={14} /> Reorder cards
+          </Btn>
           <Btn kind="primary" onClick={add}><Plus size={14} /> New item</Btn>
         </div>
       </div>
+      <ReorderRequests
+        reorders={reorders} products={products} me={me}
+        onChange={(v) => onReordersChange && onReordersChange(v)}
+        onOrdered={(p, t) => updateOne({ ...p, lastReorderedAt: t })}
+      />
       <div className="flex flex-wrap items-center gap-2 mb-3">
         {[["all", "All"], ["wood", "Wood"], ["milled", "Milled"], ["paint", "Paint"], ["packing", "Packaging"], ["supplies", "Supplies"], ["gear", "Gear"], ["blades", "Blades"], ["onetime", "One-time"], ["service", "Services"]].map(([id, label]) => (
           <button
@@ -14806,6 +15050,11 @@ export default function App() {
   // deliberately not part of undo snapshots: undoing a change is itself
   // something that happened, and gets its own line.
   const [woHistory, _setWoHistory] = useState([]);
+  // Reorder card asks. Kept out of undo like history: an ask is something
+  // someone did on the shop floor, not an edit to take back.
+  const [reorders, setReorders] = useState([]);
+  // The item whose reorder card was just scanned (?reorder=<id>).
+  const [reorderScanId, setReorderScanId] = useState(null);
   const woHistoryRef = useRef(woHistory);
   woHistoryRef.current = woHistory;
   const [deviceUser, _setDeviceUser] = useState(readDeviceUser);
@@ -14867,6 +15116,15 @@ export default function App() {
       const params = new URLSearchParams(window.location.search);
       const u = params.get("unit");
       if (u) { setJumpToUnitId(u); setLogJob({ step: "sorting", nonce: Math.random() }); }
+      // A scanned reorder card. Taken off the address right away so a
+      // refresh or a saved home-screen link doesn't ask again.
+      const r = params.get("reorder");
+      if (r) {
+        setReorderScanId(r);
+        params.delete("reorder");
+        const rest = params.toString();
+        window.history.replaceState(null, "", `${window.location.pathname}${rest ? `?${rest}` : ""}${window.location.hash}`);
+      }
     } catch (e) { /* no-op if URL access is unavailable */ }
   }, []);
 
@@ -14981,6 +15239,7 @@ export default function App() {
     { key: KEY.equipment, set: _setEquipment, get: () => equipment, arr: true },
     { key: KEY.sops, set: _setSops, get: () => sops, arr: true },
     { key: KEY.drives, set: _setDrives, get: () => drives, arr: true },
+    { key: KEY.reorders, set: setReorders, get: () => reorders, arr: true },
     { key: KEY.quotes, set: setQuotes, get: () => quotes, arr: true },
     { key: KEY.salesOrders, set: setSalesOrders, get: () => salesOrders, arr: true },
     { key: KEY.goals, set: (d) => setGoals(d && !Array.isArray(d) ? d : { boardsPerHour: 100 }), get: () => goals, arr: false },
@@ -15275,6 +15534,7 @@ export default function App() {
   useEffect(() => { if (loaded) saveKey(KEY.equipment, equipment); }, [equipment, loaded]);
   useEffect(() => { if (loaded) saveKey(KEY.sops, sops); }, [sops, loaded]);
   useEffect(() => { if (loaded) saveKey(KEY.drives, drives); }, [drives, loaded]);
+  useEffect(() => { if (loaded) saveKey(KEY.reorders, reorders); }, [reorders, loaded]);
   useEffect(() => { if (loaded) saveKey(KEY.quotes, quotes); }, [quotes, loaded]);
   useEffect(() => { if (loaded) saveKey(KEY.salesOrders, salesOrders); }, [salesOrders, loaded]);
   useEffect(() => { if (loaded) saveKey(KEY.goals, goals); }, [goals, loaded]);
@@ -16044,6 +16304,29 @@ export default function App() {
           />
         )}
 
+        {loaded && reorderScanId && (
+          <ReorderScanModal
+            product={products.find((x) => x.id === reorderScanId) || null}
+            reorders={reorders} team={team} me={deviceUser || whoWorking}
+            onPickMe={(name) => { if (!deviceUser) setDeviceUser(name); }}
+            onRequest={({ product, by, note }) => {
+              const ask = { id: uid(), productId: product.id, sku: product.sku, name: product.name, by, note, status: "open", at: new Date().toISOString() };
+              setReorders((prev) => [ask, ...prev]);
+              // A heads-up in Slack right away. If it doesn't go through,
+              // the ask is still saved and shows in Inventory.
+              fetch("/api/reorder-alert", {
+                method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  sku: product.sku, name: product.name, by, note,
+                  qty: Number(product.reorderQty) > 0 ? `${product.reorderQty} ${product.unitLabel || ""}`.trim() : "",
+                  vendor: product.reorderVendor || "", shelf: product.shelfSpot || "",
+                }),
+              }).catch(() => {});
+            }}
+            onClose={() => setReorderScanId(null)}
+          />
+        )}
+
         {logJob && (
           <LogOverlay job={logJob} queued={workQueue} onClose={closeLog} onTimeOnly={logTimeOnly} onBackToClock={backToClock}>
             {(() => {
@@ -16082,6 +16365,7 @@ export default function App() {
             invLog={invLog}
             activeId={activeProductId} setActiveId={setActiveProductId}
             workOrders={workOrders}
+            reorders={reorders} onReordersChange={setReorders} me={deviceUser || whoWorking}
           />
         )}
 
