@@ -6622,6 +6622,13 @@ function InventoryDetail({ product, products, invLog, onChange, onBack, onDelete
             />
           </Field>
         </div>
+        {/* What this item looks like, so the crew can match a finish or a
+            box by eye (Ero, Dec 16). Same photo box and storage as the
+            reference photos on work order lines. */}
+        <LinePhotos
+          photos={p.photos || []} onChange={(photos) => update({ photos })}
+          addLabel="Add reference photo" removeText="Remove this reference photo from the item?"
+        />
       </div>
 
       <div className="rounded-sm p-4 mb-4 space-y-2" style={{ background: C.panel, border: `1px solid ${C.kraftDark}` }}>
