@@ -4451,8 +4451,13 @@ const readSendFrom = () => { try { const v = localStorage.getItem(SEND_FROM_KEY)
 function gmailComposeUrl({ from, to, subject, body }) {
   // encodeURIComponent, not URLSearchParams: that writes spaces as "+",
   // which Gmail can show as literal plus signs in the draft.
-  const q = { authuser: from, view: "cm", fs: "1", to: to || "", su: subject, body };
-  return `https://mail.google.com/mail/?${Object.entries(q).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&")}`;
+  // On a phone, Gmail's web compose link lands on a dead page instead of a
+  // draft, so phones get a mailto, which opens the Gmail app.
+  if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "")) {
+    return `mailto:${to || ""}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  }
+  const q = { view: "cm", fs: "1", to: to || "", su: subject, body };
+  return `https://mail.google.com/mail/u/${encodeURIComponent(from)}/?${Object.entries(q).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&")}`;
 }
 
 function CustomerUpdateItem({ u, customer, products, sender, onHandled, onOpenWO }) {
@@ -4470,7 +4475,9 @@ function CustomerUpdateItem({ u, customer, products, sender, onHandled, onOpenWO
     // it. Still allowed, for when the draft never actually got sent.
     if (sentBefore && !window.confirm(`This update was already emailed ${when}${h.by ? ` by ${h.by}` : ""}, so the customer may have it.\n\nSend it again?`)) return;
     const { subject, body } = customerUpdateEmail(u, { customer, products, brandKey, sender });
-    window.open(gmailComposeUrl({ from, to: email, subject, body }), "_blank", "noopener");
+    const url = gmailComposeUrl({ from, to: email, subject, body });
+    if (url.startsWith("mailto:")) window.location.href = url;
+    else window.open(url, "_blank", "noopener");
     onHandled(u, "sent", brandKey);
   };
   return (
