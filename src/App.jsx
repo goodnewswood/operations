@@ -16176,10 +16176,10 @@ export default function App() {
       <NewVersionBar />
       <header style={{ background: C.ink, color: "#fff" }}>
         <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-2">
-          {/* Our beaver under the name (Leo, Dec 17). */}
+          {/* Our beaver under the name (Leo, Dec 17), in his holiday hat for now. The plain one is /logos/beaver.png. */}
           <div className="flex flex-col items-start gap-1.5 shrink-0">
             <span style={{ fontWeight: 900, letterSpacing: "0.08em", fontSize: 16 }}>GNWS OPS</span>
-            <img src="/logos/beaver.png" alt="Good News Wood Salvation beaver" style={{ height: 72, width: "auto" }} />
+            <img src="/logos/beaver-holiday.png" alt="Good News Wood Salvation beaver" style={{ height: 72, width: "auto" }} />
           </div>
           {/* Wraps and shrinks rather than running off the side: on a
               phone these controls are wider than the screen, and the
