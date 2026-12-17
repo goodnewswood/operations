@@ -16175,9 +16175,11 @@ export default function App() {
       <ShipCascade />
       <NewVersionBar />
       <header style={{ background: C.ink, color: "#fff" }}>
-        <div className="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-baseline gap-3">
+        <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-2">
+          {/* Our beaver under the name (Leo, Dec 17). */}
+          <div className="flex flex-col items-start gap-1.5 shrink-0">
             <span style={{ fontWeight: 900, letterSpacing: "0.08em", fontSize: 16 }}>GNWS OPS</span>
+            <img src="/logos/beaver.png" alt="Good News Wood Salvation beaver" style={{ height: 72, width: "auto" }} />
           </div>
           {/* Wraps and shrinks rather than running off the side: on a
               phone these controls are wider than the screen, and the
