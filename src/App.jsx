@@ -12371,6 +12371,8 @@ function ScheduleTab({ schedule, onChange, team, workOrders, me, onOpenWO }) {
 
 // One line per change on a shift: "Tommy, 4:12 PM: in 7:30 AM → 7:00 AM".
 function shiftEditText(e) {
+  const when = new Date(e.at).toLocaleString([], { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
+  if (e.field === "added") return `${e.by}, ${when}: added this shift by hand`;
   const v = (x) => {
     if (e.field === "lunch") return x ? "no lunch" : "30 min lunch";
     if (e.field === "person") return x || "nobody";
@@ -12389,6 +12391,33 @@ function ShiftEdits({ shift }) {
           <Pencil size={10} className="inline mr-1" />{shiftEditText(e)}
         </div>
       ))}
+    </div>
+  );
+}
+
+// Someone left the clock running overnight: ask when they actually left,
+// then they can clock in fresh for today.
+function ForgotClockOut({ shift, onSave }) {
+  const [t, setT] = useState("16:30");
+  const [err, setErr] = useState("");
+  const d = localDay(shift.clockIn);
+  const save = () => {
+    const outIso = fromLocalInput(`${d}T${t}`);
+    if (!(new Date(outIso) > new Date(shift.clockIn))) { setErr("That's before you clocked in."); return; }
+    onSave(outIso);
+  };
+  return (
+    <div className="rounded-sm p-4 mt-3" style={{ background: "#FBEFEA", border: `1px solid ${C.redwood}` }}>
+      <div style={{ fontWeight: 800, color: C.redwood }}>You never clocked out on {dayLabel(d)}.</div>
+      <div className="text-sm mt-1">You clocked in at {fmtClock(shift.clockIn)}. What time did you leave?</div>
+      <div className="flex items-end gap-2 mt-2">
+        <Field label="Left at" w={130}>
+          <input type="time" style={inputStyle} value={t} onChange={(e) => { setT(e.target.value); setErr(""); }} />
+        </Field>
+        <Btn kind="moss" onClick={save}><Check size={13} /> Save</Btn>
+      </div>
+      {err && <div className="text-sm mt-1" style={{ color: C.redwood }}>{err}</div>}
+      <div className="text-xs mt-1" style={{ color: C.faint }}>This is recorded with your name. Then you can clock in for today.</div>
     </div>
   );
 }
@@ -12468,15 +12497,36 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
       return { ...s, ...patch, edited: true, edits };
     }));
   const removeShift = (id) => onChange(shifts.filter((s) => s.id !== id));
-  const addManual = (person, forDay) => {
-    const start = new Date(`${forDay}T08:00:00`);
-    const end = new Date(`${forDay}T16:00:00`);
+  /* Adding a shift by hand (Ero, Dec 16): the name buttons used to drop a
+     new 8 to 4 shift on every tap, so Will ended up with eight copies of
+     one day. Now "Add a shift" opens a form, nothing is saved until Save,
+     and a shift that overlaps one the person already has is refused. */
+  const [draft, setDraft] = useState(null); // { person, in, out, lunch }
+  const [draftErr, setDraftErr] = useState("");
+  const overlapsFor = (person, inIso, outIso, exceptId) => shifts.filter((x) => x.id !== exceptId && x.person === person && x.clockIn
+    && new Date(inIso) < new Date(x.clockOut || Date.now()) && new Date(x.clockIn) < new Date(outIso || Date.now()));
+  const saveDraft = (forDay) => {
+    if (!draft?.person) { setDraftErr("Pick who this shift is for."); return; }
+    const inIso = fromLocalInput(`${forDay}T${draft.in}`);
+    const outIso = fromLocalInput(`${forDay}T${draft.out}`);
+    if (!(new Date(outIso) > new Date(inIso))) { setDraftErr("Clock out has to be after clock in."); return; }
+    const clash = overlapsFor(draft.person, inIso, outIso);
+    if (clash.length) {
+      setDraftErr(`${draft.person} already has ${fmtClock(clash[0].clockIn)} to ${clash[0].clockOut ? fmtClock(clash[0].clockOut) : "now"} then. Edit that shift instead.`);
+      return;
+    }
+    const by = me || whoWorking || "someone";
     const s = {
-      id: uid(), person, clockIn: start.toISOString(), clockOut: end.toISOString(),
-      breaks: [], note: "", edited: true, manual: true, autoLunch: true,
+      id: uid(), person: draft.person, clockIn: inIso, clockOut: outIso,
+      breaks: [], note: "", edited: true, manual: true, autoLunch: true, ...(draft.lunch ? {} : { noLunch: true }),
+      edits: [{ at: new Date().toISOString(), by, field: "added", from: null, to: `${draft.in} to ${draft.out}` }],
     };
     onChange([s, ...shifts]);
-    setEditingId(s.id);
+    setDraft(null); setDraftErr("");
+  };
+  const deleteShift = (s) => {
+    if (!window.confirm(`Delete ${s.person}'s shift, ${fmtClock(s.clockIn)} to ${s.clockOut ? fmtClock(s.clockOut) : "now"}?`)) return;
+    removeShift(s.id);
   };
 
   /* ---- My day: the check after clocking out ---- */
@@ -12570,6 +12620,9 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
       .sort((a, b) => new Date(b.clockIn) - new Date(a.clockIn));
     const todaySec = mineToday.reduce((sum, s) => sum + shiftSeconds(s, now), 0);
     const onBreakNow = mineOpen && isOnBreak(mineOpen);
+    // Still on the clock from an earlier day: they forgot to clock out.
+    // Ask when they left instead of showing a 30-hour shift.
+    const leftOpen = mineOpen && localDay(mineOpen.clockIn) !== localToday() ? mineOpen : null;
 
     return (
       <div>
@@ -12580,6 +12633,10 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
 
           {!whoWorking ? (
             <div className="text-sm text-center py-6" style={{ color: C.faint }}>Pick your name to clock in.</div>
+          ) : leftOpen ? (
+            <ForgotClockOut shift={leftOpen} onSave={(outIso) => {
+              updateShift(leftOpen.id, { clockOut: outIso, breaks: (leftOpen.breaks || []).map((b) => (b.end ? b : { ...b, end: outIso })) });
+            }} />
           ) : (
             <>
               <div className="text-center py-5">
@@ -12764,15 +12821,42 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
           </div>
         </div>
 
-        <div className="flex flex-wrap gap-2 mb-3">
-          {team.map((name) => (
-            <Btn key={name} onClick={() => addManual(name, day)}><Plus size={12} /> {name}</Btn>
-          ))}
-        </div>
+        {!draft ? (
+          <div className="mb-3">
+            <Btn onClick={() => { setDraft({ person: "", in: "08:00", out: "16:30", lunch: true }); setDraftErr(""); }}><Plus size={12} /> Add a shift by hand</Btn>
+          </div>
+        ) : (
+          <div className="rounded-sm p-3 mb-3" style={{ background: C.panel, border: `2px solid ${C.moss}` }}>
+            <div style={{ fontWeight: 800, marginBottom: 6 }}>Add a shift for {dayLabel(day)}</div>
+            <div className="flex flex-wrap items-end gap-2">
+              <Field label="Who" w={160}>
+                <select style={inputStyle} value={draft.person} onChange={(e) => { setDraft({ ...draft, person: e.target.value }); setDraftErr(""); }}>
+                  <option value="">Pick a name</option>
+                  {team.map((n) => <option key={n} value={n}>{n}</option>)}
+                </select>
+              </Field>
+              <Field label="Clocked in" w={130}>
+                <input type="time" style={inputStyle} value={draft.in} onChange={(e) => { setDraft({ ...draft, in: e.target.value }); setDraftErr(""); }} />
+              </Field>
+              <Field label="Clocked out" w={130}>
+                <input type="time" style={inputStyle} value={draft.out} onChange={(e) => { setDraft({ ...draft, out: e.target.value }); setDraftErr(""); }} />
+              </Field>
+            </div>
+            <label className="flex items-center gap-2 mt-2 text-sm">
+              <input type="checkbox" checked={draft.lunch} onChange={(e) => setDraft({ ...draft, lunch: e.target.checked })} />
+              Took a 30 min lunch
+            </label>
+            {draftErr && <div className="mt-2 text-sm" style={{ color: C.redwood, fontWeight: 700 }}>{draftErr}</div>}
+            <div className="flex gap-2 mt-2">
+              <Btn kind="moss" onClick={() => saveDraft(day)}><Check size={13} /> Save shift</Btn>
+              <Btn onClick={() => { setDraft(null); setDraftErr(""); }}>Cancel</Btn>
+            </div>
+          </div>
+        )}
 
         {dayShifts.length === 0 ? (
           <div className="rounded-sm p-8 text-center" style={{ background: C.panel, border: `1px dashed ${C.kraftDark}`, color: C.faint }}>
-            Nothing logged on {dayLabel(day)}. Use a name button above to add a shift by hand.
+            Nothing logged on {dayLabel(day)}. Use "Add a shift by hand" above if someone forgot to clock in.
           </div>
         ) : (
           people.map((person) => {
@@ -12793,15 +12877,20 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
                     <div key={s.id} style={{ borderTop: `1px solid ${C.kraft}` }}>
                       <div className="px-4 py-2 flex items-center justify-between gap-2 flex-wrap">
                         <div style={{ fontFamily: MONO, fontSize: 13 }}>
-                          {fmtClock(s.clockIn)} – {s.clockOut ? fmtClock(s.clockOut) : <span style={{ color: C.moss }}>on the clock</span>}
+                          {fmtClock(s.clockIn)} – {s.clockOut ? fmtClock(s.clockOut) : localDay(s.clockIn) !== localToday()
+                            ? <span style={{ color: C.redwood, fontWeight: 700 }}>never clocked out, set the out time</span>
+                            : <span style={{ color: C.moss }}>on the clock</span>}
                           {brSec > 0 && <span style={{ color: C.faint }}> · {fmtDuration(brSec)} break</span>}
                           {shiftLunchSeconds(s, now) > 0 && <span style={{ color: C.faint }}> · {fmtDuration(shiftLunchSeconds(s, now)).slice(0, 5)} lunch</span>}
                           {s.edited && <span style={{ color: C.faint }}> · edited</span>}
+                          {overlapsFor(s.person, s.clockIn, s.clockOut, s.id).length > 0 && (
+                            <span style={{ color: C.redwood, fontWeight: 700 }}> · overlaps another shift, counted twice</span>
+                          )}
                         </div>
                         <div className="flex items-center gap-2">
                           <span style={{ fontFamily: MONO, fontWeight: 700 }}>{fmtDuration(shiftSeconds(s, now))}</span>
                           <button onClick={() => setEditingId(editing ? null : s.id)} className="opacity-50 hover:opacity-100" title="Edit"><Pencil size={13} /></button>
-                          <button onClick={() => removeShift(s.id)} className="opacity-40 hover:opacity-100" title="Delete"><Trash2 size={13} /></button>
+                          <button onClick={() => deleteShift(s)} className="opacity-40 hover:opacity-100" title="Delete"><Trash2 size={13} /></button>
                         </div>
                       </div>
                       {(s.edits || []).length > 0 && <div className="px-4 pb-2 -mt-1"><ShiftEdits shift={s} /></div>}
