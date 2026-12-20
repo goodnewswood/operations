@@ -4,6 +4,7 @@ import jsQR from "jsqr";
 import { jsPDF } from "jspdf";
 import QRCodeLib from "qrcode";
 import { linePaintColor, linePaintNeed, paintStatus, paintNeeds, lowStock } from "./stock.js";
+import { useAuth } from "./components/AuthGate.jsx";
 import { DeliveryView } from "./DeliveryPage.jsx";
 import { UnitTruck } from "./UnitTruck.jsx";
 import { CustomerView } from "./CustomerPage.jsx";
@@ -15,7 +16,8 @@ import {
   Ruler, Palette, StickyNote, ClipboardList, Truck, Car, RefreshCw,
   Play, Pause, Square, Timer, CalendarDays, Tag, QrCode, Printer,
   FileText, X, Search, Pencil, Star, Settings, Menu, ExternalLink,
-  Archive, RotateCcw, GripVertical, Mail, Camera, ChevronRight, ListChecks, ShoppingCart, Wrench, BookOpen
+  Archive, RotateCcw, GripVertical, Mail, Camera, ChevronRight, ListChecks, ShoppingCart, Wrench, BookOpen,
+  LogOut, Shield
 } from "lucide-react";
 
 /* ============================================================
@@ -14945,6 +14947,7 @@ function ShipCascade() {
 }
 
 export default function App() {
+  const { appUser, signOut, openTeamAccess } = useAuth();
   const [loaded, setLoaded] = useState(false);
   // Which tab you're on survives a reload — phones reclaim a backgrounded
   // tab often enough that "closed it for a bit, came back" was silently
@@ -16192,6 +16195,22 @@ export default function App() {
               onSave={flushSaves} onSync={() => syncNow()}
             saveError={saveError}
             />
+            {appUser?.is_admin && (
+              <button
+                onClick={openTeamAccess} title="Team Access"
+                className="flex items-center gap-1 px-2 py-1 rounded-sm hover:opacity-80"
+                style={{ fontFamily: MONO, fontSize: 11, color: "#fff", border: "1px solid #4a423a" }}
+              >
+                <Shield size={12} /> <span className="hidden sm:inline">Team Access</span>
+              </button>
+            )}
+            <button
+              onClick={signOut} title="Sign out"
+              className="flex items-center gap-1 px-2 py-1 rounded-sm hover:opacity-80"
+              style={{ fontFamily: MONO, fontSize: 11, color: "#fff", border: "1px solid #4a423a" }}
+            >
+              <LogOut size={12} /> <span className="hidden sm:inline">Sign out</span>
+            </button>
             <button onClick={() => setSettingsOpen(true)} title="Settings" className="p-1.5 rounded-sm hover:opacity-70" style={{ border: "1px solid #4a423a" }}>
               <Settings size={15} />
             </button>
@@ -16233,6 +16252,24 @@ export default function App() {
                   >
                     <ExternalLink size={13} /> GNWS Office
                   </a>
+                </div>
+                <div className="mt-3 pt-3 space-y-2" style={{ borderTop: "1px solid #4a423a" }}>
+                  {appUser?.is_admin && (
+                    <button
+                      onClick={() => { setNavMenuOpen(false); openTeamAccess(); }}
+                      className="flex items-center gap-1.5 text-sm font-bold hover:opacity-70 w-full"
+                      style={{ fontFamily: MONO, color: "#fff" }}
+                    >
+                      <Shield size={13} /> Team Access
+                    </button>
+                  )}
+                  <button
+                    onClick={() => { setNavMenuOpen(false); signOut(); }}
+                    className="flex items-center gap-1.5 text-sm font-bold hover:opacity-70 w-full"
+                    style={{ fontFamily: MONO, color: "#fff" }}
+                  >
+                    <LogOut size={13} /> Sign out
+                  </button>
                 </div>
                 </div>
               </>
