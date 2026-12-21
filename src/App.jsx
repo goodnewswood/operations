@@ -13843,12 +13843,13 @@ function EquipmentDetail({ unit, of, add, patch, remove, team, me, onAddTeamMemb
    his equipment ($150 an hour, timed with a start/stop timer). Anyone can log
    a dump; Paid takes it back off. Personal use of Ero's truck or trailer
    goes on its own tab ("Leo owes Ero") so it never mixes with what the
-   business owes.
+   business owes. Personal use of the Allison (the company truck) runs the
+   other way: that person owes Good News, 33 cents a mile, on their own tab.
 
    One list holds everything: charges, payments, and a "rates" row. Each
    charge keeps the rate it was logged at, so changing a rate later doesn't
    rewrite old charges. */
-const HAUL_DEFAULT_RATES = { eroDump: 20, buckDump: 40, mile: 1, buckRental: 150 };
+const HAUL_DEFAULT_RATES = { eroDump: 20, buckDump: 40, mile: 1, buckRental: 150, allison: 0.33 };
 // Hours to "1h 25m" for rental lines.
 const haulHours = (h) => { const m = Math.round((Number(h) || 0) * 60); return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`; };
 const haulDay = (d) => (d ? new Date(`${d}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "");
@@ -13857,8 +13858,10 @@ const PAY_METHODS = ["Cash", "Check", "Venmo", "Zelle", "Other"];
 // Which running total a row belongs to.
 const haulAccount = (e) => (e.kind === "paid" ? e.account
   : e.payee === "Buck" ? "buck"
+  : e.payee === "GNWS" ? `gnws:${e.by || "?"}` // personal miles in the Allison: they owe us
   : e.personal ? `personal:${e.by || "?"}` : "ero");
 const haulAccountLabel = (a) => (a === "ero" ? "We owe Ero" : a === "buck" ? "We owe Buck"
+  : a.startsWith("gnws:") ? `${a.slice(5)} owes Good News (Allison)`
   : `${a.slice(9)} owes Ero (personal)`);
 
 function haulBalances(entries) {
@@ -13872,10 +13875,11 @@ function haulBalances(entries) {
 }
 
 function haulText(e) {
-  if (e.kind === "paid") return `Paid ${e.account === "buck" ? "Buck" : "Ero"}${e.method ? ` by ${/^(Venmo|Zelle)$/.test(e.method) ? e.method : e.method.toLowerCase()}` : ""}`;
+  if (e.kind === "paid") return `Paid ${e.account === "buck" ? "Buck" : (e.account || "").startsWith("gnws:") ? "Good News" : "Ero"}${e.method ? ` by ${/^(Venmo|Zelle)$/.test(e.method) ? e.method : e.method.toLowerCase()}` : ""}`;
   if (e.kind === "rental") return e.endedAt || !e.startedAt
     ? `${haulHours(e.qty)} equipment rental from Buck`
     : `Equipment rental from Buck, running since ${fmtClock(e.startedAt)}`;
+  if (e.kind === "miles" && e.payee === "GNWS") return `${num(e.qty, Number.isInteger(Number(e.qty)) ? 0 : 1)} mi in the Allison`;
   if (e.kind === "miles") return `${num(e.qty, Number.isInteger(Number(e.qty)) ? 0 : 1)} mi in Ero's truck`;
   const n = Number(e.qty) || 1;
   return e.payee === "Buck" ? `${n > 1 ? `${n} dumps` : "Dump"} at Buck's` : `${n > 1 ? `${n} dumps` : "Dump"} with Ero's trailer`;
@@ -14099,6 +14103,7 @@ function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, o
   const [date, setDate] = useState(localDay(new Date()));
   const [note, setNote] = useState("");
   const [miles, setMiles] = useState("");
+  const [allisonMiles, setAllisonMiles] = useState("");
   const [flash, setFlash] = useState("");
   const [paying, setPaying] = useState(null); // account being paid
   const [pay, setPay] = useState({});
@@ -14162,6 +14167,13 @@ function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, o
     log({ kind: "miles", payee: "Ero", qty: m, rate: rates.mile });
     setMiles("");
   };
+  // Personal trips in the company truck. Always personal, always owed to Good News.
+  const addAllison = () => {
+    const m = Number(allisonMiles);
+    if (!(m > 0)) return;
+    log({ kind: "miles", payee: "GNWS", qty: m, rate: rates.allison, personal: true });
+    setAllisonMiles("");
+  };
 
   const startPay = (a) => {
     setPaying(a);
@@ -14187,7 +14199,7 @@ function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, o
 
   const history = list
     .filter((e) => e.kind !== "rates")
-    .filter((e) => filter === "all" || (filter === "personal" ? haulAccount(e).startsWith("personal:") : haulAccount(e) === filter))
+    .filter((e) => filter === "all" || (filter === "personal" ? /^(personal|gnws):/.test(haulAccount(e)) : haulAccount(e) === filter))
     .slice()
     .sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.at || "").localeCompare(a.at || ""));
 
@@ -14237,6 +14249,23 @@ function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, o
       </div>
 
       <div className="rounded-sm p-4 mb-4" style={card}>
+        <div style={{ fontWeight: 800, fontSize: 15 }}>Personal use of the Allison</div>
+        <div className="text-xs mb-2" style={{ color: C.faint }}>
+          Took the company truck for your own errand? Log the round-trip miles. {money(rates.allison)} a mile goes on your own tab and you pay Good News back. Uses the date and note above.
+        </div>
+        <div className="flex items-end gap-2">
+          <Field label="Round-trip miles">
+            <input type="number" min="0" inputMode="decimal" style={{ ...inputStyle, textAlign: "right", fontFamily: MONO }} value={allisonMiles}
+              placeholder="0" onChange={(e) => setAllisonMiles(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") addAllison(); }} />
+          </Field>
+          <Btn kind="primary" onClick={addAllison} disabled={!whoWorking || !(Number(allisonMiles) > 0)}>
+            <Plus size={14} /> Add{Number(allisonMiles) > 0 ? ` ${money(Number(allisonMiles) * rates.allison)}` : ""}
+          </Btn>
+        </div>
+        {!whoWorking && <div className="text-xs mt-1" style={{ color: C.faint }}>Pick your name above first.</div>}
+      </div>
+
+      <div className="rounded-sm p-4 mb-4" style={card}>
         <div style={{ fontWeight: 800, fontSize: 15 }}>Equipment rental from Buck</div>
         <div className="text-xs mb-2" style={{ color: C.faint }}>{money(rates.buckRental)} an hour. Put what you're renting in the note above before you start.</div>
         {running ? (
@@ -14268,7 +14297,7 @@ function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, o
       </div>
 
       <div className="rounded-sm p-4 mb-4" style={card}>
-        <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 8 }}>What we owe</div>
+        <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 8 }}>Running tabs</div>
         <div className="space-y-2">
           {accounts.map((a) => (
             <div key={a} className="px-3 py-2 rounded-sm" style={{ background: C.paper, border: `1px solid ${C.kraft}` }}>
@@ -14303,7 +14332,7 @@ function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, o
         <div className="mt-3 text-xs flex flex-wrap items-center gap-2" style={{ color: C.faint }}>
           {editRates ? (
             <>
-              {[["eroDump", "Ero dump $"], ["buckDump", "Buck dump $"], ["mile", "Ero $/mile"], ["buckRental", "Buck rental $/hr"]].map(([k, label]) => (
+              {[["eroDump", "Ero dump $"], ["buckDump", "Buck dump $"], ["mile", "Ero $/mile"], ["buckRental", "Buck rental $/hr"], ["allison", "Allison personal $/mile"]].map(([k, label]) => (
                 <label key={k} className="flex items-center gap-1">{label}
                   <input type="number" style={{ ...inputStyle, width: 70, padding: "3px 6px", fontFamily: MONO }} value={editRates[k]} onChange={(e) => setEditRates({ ...editRates, [k]: e.target.value })} />
                 </label>
@@ -14314,7 +14343,7 @@ function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, o
             </>
           ) : (
             <>
-              <span style={{ fontFamily: MONO }}>Rates: Ero dump {money(rates.eroDump)} · Buck dump {money(rates.buckDump)} · Ero truck {money(rates.mile)}/mi · Buck rental {money(rates.buckRental)}/hr</span>
+              <span style={{ fontFamily: MONO }}>Rates: Ero dump {money(rates.eroDump)} · Buck dump {money(rates.buckDump)} · Ero truck {money(rates.mile)}/mi · Buck rental {money(rates.buckRental)}/hr · Allison personal {money(rates.allison)}/mi</span>
               <button className="underline" onClick={() => setEditRates({ ...rates })}>Change</button>
             </>
           )}
