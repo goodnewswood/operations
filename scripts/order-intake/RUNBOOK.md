@@ -67,6 +67,7 @@ One JSON file per order, in your scratchpad directory (or `$TMPDIR`), named like
 ```
 
 - `channel`: `shopify` or `etsy`.
+- `shopifyOrderId`: Shopify's order id, when the webhook has it. Used later to send tracking back to Shopify. Leave it out if you only have the order number.
 - `placedAt`: when the order was placed (Shopify `createdAt`; for Etsy, the sale email's date).
 - `state`: the 2-letter code for US addresses.
 - `quantity`, `unitPrice`: exactly as on the order, per item, before any discount. Copy `title` and `variant` exactly: the script matches listings by them.

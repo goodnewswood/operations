@@ -41,6 +41,8 @@ export function toIntakeOrder(o) {
     // "name" is the number Shopify shows (71054). order_number is its
     // internal count (1054), which the order intake and Ero never see.
     orderNumber: String(o.name ?? o.order_number ?? "").replace(/^#/, "").trim(),
+    // Numeric REST id, used later to fulfill the order when it ships.
+    shopifyOrderId: o.admin_graphql_api_id || (o.id != null ? String(o.id) : ""),
     placedAt: o.created_at,
     buyer: {
       name: fullName(cust) || addr?.name || fullName(o.billing_address),

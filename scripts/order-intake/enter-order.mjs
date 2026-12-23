@@ -429,6 +429,7 @@ export async function enterOrder(order, { dryRun = false } = {}) {
     notes: soNotes, shippingCost: shippingCost ? String(shippingCost) : "", depositRequired: "",
     paymentStatus: order.paid ? "Paid" : "Unpaid", paidVia: order.paid ? paidVia : "",
     quoteId: "", workOrderId: "", customerPO: orderLabel, sourceRef: ref,
+    ...(channel === "shopify" && order.shopifyOrderId ? { shopifyOrderId: String(order.shopifyOrderId) } : {}),
   };
   // The buyer's address goes in the order's ship-to, so the label, packing
   // slip and Shipping panel pick it up. Shipped under our own name: these
@@ -447,6 +448,7 @@ export async function enterOrder(order, { dryRun = false } = {}) {
     status: "not_started", date: placedDate, createdAt: new Date().toISOString(), brand: "ethica",
     title, lines: woLines, readyByDate: shipBy, shipDate: shipBy, shipVia, notes: woNotes,
     salesOrderId: "", customerPO: orderLabel, sourceRef: ref, ...shipFields,
+    ...(channel === "shopify" && order.shopifyOrderId ? { shopifyOrderId: String(order.shopifyOrderId) } : {}),
   };
   if (!soMine) so.workOrderId = wo.id;
   if (!woMine) wo.salesOrderId = so.id;

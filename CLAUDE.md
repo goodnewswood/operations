@@ -38,6 +38,12 @@ one database, so a change in either shows up in both.
     `attachRockinLabels()`. `?dry=1` reads without writing.
   - `POST /api/shopify-order`: Shopify `orders/create` webhook, verified by HMAC with
     `SHOPIFY_WEBHOOK_SECRET`, entered through `enterOrder()`. `GET` is a health check.
+  - `POST /api/shopify-fulfill`: after a Shopify work order gets a tracking number
+    or is marked shipped, fulfills the matching Shopify order and emails the
+    customer. Needs `SHOPIFY_ADMIN_ACCESS_TOKEN` (and optionally
+    `SHOPIFY_SHOP_DOMAIN`). Missing keys or a Shopify error never block the Ops
+    save; the work order keeps a `shopifySync` status the Shipping panel shows.
+    `GET` is a health check.
 
 ## Working on it
 
