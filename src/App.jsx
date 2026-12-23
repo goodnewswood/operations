@@ -9,6 +9,7 @@ import { UnitTruck } from "./UnitTruck.jsx";
 import { CustomerView } from "./CustomerPage.jsx";
 import { canHavePortal, customerView, newPortalToken, portalUrl } from "./customerPortal.js";
 import { CARRIERS, carrierLabel, trackingLink, truckLbs, deliveryLoad, lbsPerSFFor, standardBoardsPerUnit, isDropShip, isOneTimeCustomer, isBlindShip, shipToLines, shipToName, validToken, newDeliveryToken, deliveryUrl, deliveryView, etaMessage } from "./delivery.js";
+import { isShopifyWorkOrder, shopifyTrackingKey } from "./shopifySync.js";
 import {
   Plus, Trash2, ChevronLeft, ChevronUp, ChevronDown, Users, Package, LayoutGrid, Scissors,
   Boxes, MapPin, AlertTriangle, Check, Clock, CircleDot, User, Copy,
@@ -4123,6 +4124,9 @@ function describeWOChanges(a, b, { customers, products, statusLabel }) {
     }
     for (const x of sa) if (!sb.find((y) => y.id === x.id)) event(`ship:${x.id}`, `Removed tracking ${tag(x)}`);
   }
+  if (b.shopifySync?.status === "synced" && a.shopifySync?.status !== "synced") {
+    event("shopifySync", `Sent tracking to Shopify${b.shopifySync.tracking ? ` (${b.shopifySync.tracking})` : ""}`);
+  }
   {
     const la = (a.loadPhotos || []).length, lb = (b.loadPhotos || []).length;
     if (lb > la) event("loadPhotos", `Added ${lb - la === 1 ? "a photo" : `${lb - la} photos`} of the load`);
@@ -5231,6 +5235,52 @@ function ShippingPanel({ wo, customer, products, onChange }) {
       )}
 
       {err && <div className="mt-2 text-sm" style={{ color: C.redwood }}><AlertTriangle size={13} className="inline mr-1" />{err}</div>}
+      {isShopifyWorkOrder(wo) && <ShopifySyncNote wo={wo} onChange={onChange} />}
+    </div>
+  );
+}
+
+// Shopify orders: after tracking is saved, Ops fulfills the store order
+// and emails the buyer. This line is how the crew sees whether that landed.
+function ShopifySyncNote({ wo, onChange }) {
+  const woRef = useRef(wo);
+  woRef.current = wo;
+  const [busy, setBusy] = useState(false);
+  const tracking = shopifyTrackingKey(wo);
+  const sync = wo.shopifySync || {};
+  const send = async () => {
+    setBusy(true);
+    try {
+      const d = await gnwsApi("/api/shopify-fulfill", { workOrderId: wo.id, workOrder: woRef.current, force: true });
+      onChange({ ...woRef.current, shopifySync: d.shopifySync, ...(d.shopifyOrderId ? { shopifyOrderId: d.shopifyOrderId } : {}) });
+    } catch (e) {
+      onChange({
+        ...woRef.current,
+        shopifySync: { status: "error", tracking, at: new Date().toISOString(), message: e.message || "Couldn't reach Shopify." },
+      });
+    } finally { setBusy(false); }
+  };
+  let text = "Tracking goes to Shopify automatically when it's saved.";
+  let color = C.faint;
+  if (!tracking) text = "Add a tracking number and it will be sent to Shopify.";
+  else if (sync.status === "synced" && sync.tracking === tracking) {
+    text = `Shopify has this tracking${sync.at ? ` · ${new Date(sync.at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : ""}.`;
+    color = C.moss;
+  } else if (sync.status === "error") {
+    text = sync.message || "Shopify didn't take the tracking number.";
+    color = C.redwood;
+  } else if (sync.status === "skipped" && sync.message) {
+    text = sync.message;
+  } else if (tracking) {
+    text = "Shopify doesn't have this tracking number yet.";
+    color = C.warn;
+  }
+  return (
+    <div className="mt-2 flex items-start gap-2 flex-wrap" style={{ fontSize: 12, color }}>
+      <span className="flex-1 min-w-0">{busy ? "Sending tracking to Shopify…" : text}</span>
+      {tracking && (sync.status !== "synced" || sync.tracking !== tracking) && (
+        <Btn onClick={send} disabled={busy}>{sync.status === "error" ? "Try Shopify again" : "Send tracking to Shopify"}</Btn>
+      )}
     </div>
   );
 }
@@ -15475,6 +15525,41 @@ export default function App() {
     if (!silent) { setSyncState("synced"); setTimeout(() => setSyncState("idle"), 1200); }
   };
 
+  // After a work order save, Shopify orders that just got tracking (or
+  // were just marked shipped) are fulfilled on the store. The save itself
+  // never waits on Shopify.
+  const shopifySyncingRef = useRef(new Set());
+  const pushShopifyFulfill = async (wo) => {
+    if (!wo?.id || shopifySyncingRef.current.has(wo.id)) return;
+    shopifySyncingRef.current.add(wo.id);
+    try {
+      const d = await gnwsApi("/api/shopify-fulfill", { workOrderId: wo.id, workOrder: wo });
+      if (d.shopifySync) {
+        setWorkOrders((cur) => cur.map((w) => (w.id === wo.id ? { ...w, shopifySync: d.shopifySync, ...(d.shopifyOrderId ? { shopifyOrderId: d.shopifyOrderId } : {}) } : w)));
+      }
+    } catch (e) {
+      setWorkOrders((cur) => cur.map((w) => (w.id === wo.id ? {
+        ...w,
+        shopifySync: { status: "error", tracking: shopifyTrackingKey(wo), at: new Date().toISOString(), message: e.message || "Couldn't reach Shopify." },
+      } : w)));
+    } finally {
+      shopifySyncingRef.current.delete(wo.id);
+    }
+  };
+  const queueShopifyFulfill = (before, after) => {
+    const prev = new Map((Array.isArray(before) ? before : []).map((w) => [w.id, w]));
+    for (const wo of after || []) {
+      if (!isShopifyWorkOrder(wo) || wo.cancelledAt) continue;
+      const key = shopifyTrackingKey(wo);
+      if (!key) continue;
+      if (wo.shopifySync?.status === "synced" && wo.shopifySync.tracking === key) continue;
+      const old = prev.get(wo.id);
+      const trackingChanged = key !== shopifyTrackingKey(old || {});
+      const justShipped = wo.status === "shipped" && (old?.status !== "shipped");
+      if (trackingChanged || justShipped) pushShopifyFulfill(wo);
+    }
+  };
+
   // `base` is the version the value being written was derived from. It must
   // be passed in rather than read at write time: a save queued before a
   // sync would otherwise merge against the *post*-sync baseline, and every
@@ -15510,6 +15595,7 @@ export default function App() {
     } else {
       baselineRef.current[key] = toWrite;
     }
+    if (key === KEY.workOrders && Array.isArray(toWrite)) queueShopifyFulfill(base, toWrite);
     return toWrite;
   });
 
