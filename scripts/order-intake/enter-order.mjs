@@ -65,6 +65,30 @@ const short = (s, n) => (s.length > n ? `${s.slice(0, n - 1).trim()}…` : s);
 const UNIT_WORD = { sf: ["SF", "SF"], box: ["box", "boxes"], board: ["board", "boards"], plank: ["plank", "planks"], pallet: ["pallet", "pallets"], sample: ["sample", "samples"], ea: ["ea", "ea"] };
 const unitWord = (u, n) => (UNIT_WORD[u] ? UNIT_WORD[u][round(n, 2) === 1 ? 0 : 1] : u);
 
+/* ---------------- Store SKU families ---------------- */
+
+// The website's combined listings (Dec 2026) give every finish its own SKU,
+// like RW-TNG-748-BLU. Without a listings.json entry, this says which catalog
+// item a store SKU is and what one item is: boxes for planks, T&G, shiplap and
+// slat, one stick for trim, one sample for samples, one square foot for Doug
+// fir. A finish the catalog doesn't have yet falls back to the NAT item (or
+// the plain -FIR item for Doug fir), and the finish stays on the line.
+export function skuFamily(rawSku) {
+  const sku = String(rawSku || "").trim().toUpperCase().replace(/^RW-/, "");
+  let m = sku.match(/^(S3S|CHP|TNG|SHP|SLT|TRM|SMP)-(\d{3})-([A-Z]+)$/);
+  if (m) {
+    const [, fam, size, finish] = m;
+    const unit = fam === "TRM" ? "board" : fam === "SMP" ? "sample" : "box";
+    return { sku: `${fam}-${size}-${finish}`, fallback: `${fam}-${size}-NAT`, finish, unit, perItem: 1 };
+  }
+  m = sku.match(/^DF-(TNG|FLR)-(\d{3})-FIR(?:-([A-Z]+))?$/);
+  if (m) {
+    const [, fam, size, face] = m;
+    return { sku: `DF-${fam}-${size}-FIR`, finish: face || "standard", unit: "sf", perItem: 1, exactSku: sku };
+  }
+  return null;
+}
+
 /* ---------------- Units ---------------- */
 
 // Kept identical to buildUnitGraph in GNWS Ops's src/App.jsx, so a box
@@ -341,11 +365,16 @@ export async function enterOrder(order, { dryRun = false } = {}) {
     const perSqFt = Number(l.pricePerSqFt) > 0 ? Number(l.pricePerSqFt) : null;
     const name = `${String(l.title || l.sku).trim()}${l.variant ? ` (${String(l.variant).trim()})` : ""}`;
     const entry = listingFor(l);
-    const product = entry ? productBySku(entry.sku) : productBySku(l.sku);
+    let fam = entry ? null : skuFamily(l.sku);
+    if (fam && !productBySku(fam.sku) && fam.fallback) fam = { ...fam, sku: fam.fallback };
+    const entry2 = entry || (fam && productBySku(fam.sku) ? fam : null);
+    const product = entry2 ? productBySku(entry2.sku) : productBySku(l.sku);
     if (entry && !product) warnings.push(`listings.json says "${name}" is ${entry.sku}, which isn't a live catalog item.`);
+    // A finish with no catalog item of its own is made from the plain one.
+    const finishNote = fam && fam.sku !== bare(l.sku).toUpperCase() && product ? ` Finish ${fam.finish}: made from ${product.sku}.` : "";
     // What one item on the order is, in a unit the SKU knows.
     let unit = null, perItem = null;
-    if (product && entry) { unit = entry.unit; perItem = Number(entry.perItem) || 1; }
+    if (product && entry2) { unit = entry2.unit; perItem = Number(entry2.perItem) || 1; }
     else if (product && perSqFt) { unit = "sf"; perItem = unitPrice / perSqFt; }
     const toSF = product && unit ? unitFactor(product, unit, "sf") : null;
     if (product && toSF) {
@@ -357,7 +386,7 @@ export async function enterOrder(order, { dryRun = false } = {}) {
       if (perSqFt && entry && Math.abs(unitPrice / perSqFt - sfEach) / sfEach > 0.02) {
         warnings.push(`${name}: the store prices one item as ${fmtNum(unitPrice / perSqFt)} SF, but the catalog says ${fmtNum(sfEach)} SF. Check the quantity.`);
       }
-      return { l, name, qty, unitPrice, product, qtySF, displayUnit, shown, lineTotal: qty * unitPrice };
+      return { l, name, finishNote, qty, unitPrice, product, qtySF, displayUnit, shown, lineTotal: qty * unitPrice };
     }
     warnings.push(product
       ? `${name} is catalog item ${product.sku}, but how much one item is isn't known yet, so it's on the order as a description. Pick the product and quantity on the work order.`
@@ -386,13 +415,13 @@ export async function enterOrder(order, { dryRun = false } = {}) {
     id: uid(), productId: r.product?.id || "", desc: r.product ? "" : describe(r),
     qtySF: r.qtySF, displayUnit: r.displayUnit,
     unitPrice: String(round((r.lineTotal * keep) / (r.shown || 1), 2)),
-    note: `${fmtNum(r.qty)} × ${r.name} at ${money(r.unitPrice)} each${discount ? " before the discount" : ""} (${ch.label} listing)`,
+    note: `${fmtNum(r.qty)} × ${r.name} at ${money(r.unitPrice)} each${discount ? " before the discount" : ""} (${ch.label} listing).${r.finishNote || ""}`,
   }));
   // The floor app shows no money, so nothing here carries a price.
   const woLines = resolved.map((r) => ({
     id: uid(), productId: r.product?.id || "", desc: r.product ? "" : describe(r),
     qtySF: r.qtySF, displayUnit: r.displayUnit, done: false,
-    note: r.product ? `${fmtNum(r.qty)} × ${r.name} (${ch.label} listing)` : "Didn't match a catalog item. Pick the product.",
+    note: r.product ? `${fmtNum(r.qty)} × ${r.name} (${ch.label} listing).${r.finishNote || ""}` : "Didn't match a catalog item. Pick the product.",
     steps: r.product?.steps ? { ...r.product.steps } : defaultSteps(),
   }));
 

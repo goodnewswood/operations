@@ -1,5 +1,5 @@
 {
-  "_about": "Which catalog item each online store listing sells, and what one item on an order is. Matched by the store's SKU (listingSku) or the exact listing title (plus variant, if given). unit is the unit one item is counted in (box, sf, board, plank) and perItem is how many of that unit one item is. A listing not in here still gets entered, as a described line with a warning, until Ero says what it is.",
+  "_about": "Which catalog item each online store listing sells, and what one item on an order is. Matched by the store's SKU (listingSku) or the exact listing title (plus variant, if given). unit is the unit one item is counted in (box, sf, board, plank) and perItem is how many of that unit one item is. A listing not in here still gets entered, as a described line with a warning, until Ero says what it is. Since Dec 25, 2026, a store SKU with no entry here is matched by its family (see skuFamily in enter-order.mjs): RW- planks, T&G, shiplap and slat count by the box, trim by the stick, samples by the sample, Doug fir T&G and flooring by the square foot. A finish with no catalog item of its own is made from the NAT item, and the finish is noted on the line.",
   "shopify": [
     {
       "listingSku": "S3S-545-NAT",
