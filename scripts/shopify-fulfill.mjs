@@ -3,6 +3,7 @@
    marks a Shopify order shipped. Never throws out to the save path: every
    outcome comes back as a status the screen can show. */
 
+import { sbAuth } from "./sb-auth.mjs";
 import {
   isShopifyWorkOrder, shopifyOrderGid, shopifyOrderName, shopifyTrackingItems,
   shopifyTrackingKey, shopifyAlreadySynced,
@@ -294,7 +295,7 @@ export async function syncWorkOrderToShopify(wo, { env = process.env, fetchImpl 
 
 async function readWorkOrders(sb, fetchImpl) {
   const res = await fetchImpl(`${sb.url}/rest/v1/kv?key=eq.${encodeURIComponent(WO_KEY)}&select=value,updated_at`, {
-    headers: { apikey: sb.key, Authorization: `Bearer ${sb.key}` },
+    headers: await sbAuth(),
   });
   if (!res.ok) throw new Error(`reading work orders: HTTP ${res.status}`);
   const rows = await res.json();
@@ -311,7 +312,7 @@ async function writeIfUnchanged(sb, list, updatedAt, fetchImpl) {
     {
       method: "PATCH",
       headers: {
-        apikey: sb.key, Authorization: `Bearer ${sb.key}`,
+        ...(await sbAuth()),
         "Content-Type": "application/json", Prefer: "return=representation",
       },
       body: JSON.stringify({ value: JSON.stringify(list), updated_at: new Date().toISOString() }),

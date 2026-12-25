@@ -21,6 +21,7 @@
 
 import { gzipSync } from "node:zlib";
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { sbAuth } from "../scripts/sb-auth.mjs";
 
 const SB_URL = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
 const SB_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY;
@@ -31,14 +32,14 @@ const PAGE = 1000;
 // file names only, so the data itself always makes it.
 const PHOTO_BUDGET = 2.5 * 1024 * 1024;
 
-const auth = { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}` };
+// Logged in as GNWS Automations (scripts/sb-auth.mjs).
 
 // Every row, a page at a time, so a big table can't get cut off at 1,000.
 async function readTable(name) {
   const rows = [];
   for (let from = 0; ; from += PAGE) {
     const res = await fetch(`${SB_URL}/rest/v1/${encodeURIComponent(name)}?select=*`, {
-      headers: { ...auth, Range: `${from}-${from + PAGE - 1}`, "Range-Unit": "items" },
+      headers: { ...(await sbAuth()), Range: `${from}-${from + PAGE - 1}`, "Range-Unit": "items" },
     });
     if (!res.ok) throw new Error(`reading ${name}: HTTP ${res.status}`);
     const page = await res.json();
@@ -51,7 +52,7 @@ async function readTable(name) {
 async function listBucket(bucket, prefix = "") {
   const res = await fetch(`${SB_URL}/storage/v1/object/list/${bucket}`, {
     method: "POST",
-    headers: { ...auth, "Content-Type": "application/json" },
+    headers: { ...(await sbAuth()), "Content-Type": "application/json" },
     body: JSON.stringify({ prefix, limit: 1000, offset: 0 }),
   });
   if (!res.ok) throw new Error(`listing ${bucket}: HTTP ${res.status}`);
@@ -73,7 +74,7 @@ async function readPhotos() {
     try { files = await listBucket(bucket); } catch (e) { out[bucket] = { error: String(e.message || e) }; continue; }
     for (const f of files) {
       if (used + f.size > PHOTO_BUDGET) { out[bucket].push({ ...f, skipped: "over size budget" }); continue; }
-      const r = await fetch(`${SB_URL}/storage/v1/object/${bucket}/${f.path.split("/").map(encodeURIComponent).join("/")}`, { headers: auth });
+      const r = await fetch(`${SB_URL}/storage/v1/object/${bucket}/${f.path.split("/").map(encodeURIComponent).join("/")}`, { headers: await sbAuth() });
       if (!r.ok) { out[bucket].push({ ...f, error: `HTTP ${r.status}` }); continue; }
       const buf = Buffer.from(await r.arrayBuffer());
       used += buf.length;

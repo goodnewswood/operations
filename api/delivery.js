@@ -9,6 +9,7 @@
    on its side, so its saves keep the driver's too. */
 
 import { validToken, deliveryView } from "../src/delivery.js";
+import { sbAuth } from "../scripts/sb-auth.mjs";
 
 const SB_URL = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
 const SB_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY;
@@ -20,10 +21,10 @@ const KEYS = {
 };
 // Photos and signatures go in the bucket the app already uses for pictures, in their own folder.
 const BUCKET = "wo-photos";
-const headers = { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}` };
+// Logged in as GNWS Automations (scripts/sb-auth.mjs).
 
 async function readRow(table, key) {
-  const res = await fetch(`${SB_URL}/rest/v1/${table}?key=eq.${encodeURIComponent(key)}&select=value,updated_at`, { headers });
+  const res = await fetch(`${SB_URL}/rest/v1/${table}?key=eq.${encodeURIComponent(key)}&select=value,updated_at`, { headers: await sbAuth() });
   if (!res.ok) throw new Error(`reading ${key}: HTTP ${res.status}`);
   const rows = await res.json();
   if (!rows[0]) return { value: null, at: null };
@@ -47,7 +48,7 @@ async function changeList(key, fn) {
     const now = new Date().toISOString();
     const res = await fetch(`${SB_URL}/rest/v1/kv?key=eq.${encodeURIComponent(key)}&updated_at=eq.${encodeURIComponent(at)}`, {
       method: "PATCH",
-      headers: { ...headers, "Content-Type": "application/json", Prefer: "return=representation" },
+      headers: { ...(await sbAuth()), "Content-Type": "application/json", Prefer: "return=representation" },
       body: JSON.stringify({ value: JSON.stringify(next), updated_at: now }),
     });
     if (!res.ok) throw new Error(`saving ${key}: HTTP ${res.status}`);
@@ -73,7 +74,7 @@ async function upload(token, kind, dataUrl) {
   const path = `delivery/${token.slice(0, 8)}/${kind}-${crypto.randomUUID()}.${m[2] === "png" ? "png" : "jpg"}`;
   const res = await fetch(`${SB_URL}/storage/v1/object/${BUCKET}/${path}`, {
     method: "POST",
-    headers: { ...headers, "Content-Type": m[1], "Cache-Control": "max-age=31536000" },
+    headers: { ...(await sbAuth()), "Content-Type": m[1], "Cache-Control": "max-age=31536000" },
     body: buf,
   });
   if (!res.ok) throw new Error(`Couldn't save the picture (HTTP ${res.status})`);

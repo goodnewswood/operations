@@ -19,6 +19,7 @@
    Retries are safe: an email already entered is answered "already in". */
 
 import { enterRockinOrder, attachRockinLabels, ROCKIN } from "../scripts/order-intake/enter-order.mjs";
+import { sbAuth } from "../scripts/sb-auth.mjs";
 
 const SENDERS = ["rusticwoodlover@gmail.com"];
 const SB_URL = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
@@ -51,7 +52,7 @@ async function saveLabel(file) {
   const path = `labels/${new Date().toISOString().slice(0, 7)}/${crypto.randomUUID()}.${ext}`;
   const r = await fetch(`${SB_URL}/storage/v1/object/wo-photos/${path}`, {
     method: "POST",
-    headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`, "Content-Type": file.type, "Cache-Control": "31536000" },
+    headers: { ...(await sbAuth()), "Content-Type": file.type, "Cache-Control": "31536000" },
     body: file.buf,
   });
   if (!r.ok) throw new Error(`saving the label: HTTP ${r.status} ${await r.text()}`);

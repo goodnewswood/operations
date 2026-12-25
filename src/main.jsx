@@ -1,11 +1,14 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import './storage'
+import { sb } from './storage'
+import LoginGate from './LoginGate.jsx'
 import './index.css'
 import App from './App.jsx'
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
-    <App />
+    <LoginGate sb={sb} appName="GNWS Ops">
+      <App />
+    </LoginGate>
   </StrictMode>,
 )

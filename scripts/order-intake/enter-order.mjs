@@ -26,6 +26,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { sbAuth } from "../sb-auth.mjs";
 
 // Dates and order numbers run on the shop's clock, same as the apps.
 process.env.TZ = "America/Los_Angeles";
@@ -164,10 +165,11 @@ const SB_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABAS
 export function loadListings() {
   return JSON.parse(fs.readFileSync(path.join(HERE, "listings.json"), "utf8"));
 }
-const HEADERS = { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`, "Content-Type": "application/json" };
+// Logged in as GNWS Automations (scripts/sb-auth.mjs).
+const headers = async () => ({ ...(await sbAuth()), "Content-Type": "application/json" });
 
 async function readRow(key) {
-  const res = await fetch(`${SB_URL}/rest/v1/kv?key=eq.${encodeURIComponent(key)}&select=value,updated_at`, { headers: HEADERS });
+  const res = await fetch(`${SB_URL}/rest/v1/kv?key=eq.${encodeURIComponent(key)}&select=value,updated_at`, { headers: await headers() });
   if (!res.ok) throw new Error(`reading ${key}: HTTP ${res.status} ${await res.text()}`);
   const rows = await res.json();
   if (!rows.length) throw new Error(`${key} isn't in storage`);
@@ -183,7 +185,7 @@ async function writeIfUnchanged(key, list, updatedAt) {
     `${SB_URL}/rest/v1/kv?key=eq.${encodeURIComponent(key)}&updated_at=eq.${encodeURIComponent(updatedAt)}&select=key`,
     {
       method: "PATCH",
-      headers: { ...HEADERS, Prefer: "return=representation" },
+      headers: { ...(await headers()), Prefer: "return=representation" },
       // Same shape the apps write: the list as JSON text, plus the time.
       body: JSON.stringify({ value: JSON.stringify(list), updated_at: new Date().toISOString() }),
     },

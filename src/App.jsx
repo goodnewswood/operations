@@ -1,3 +1,5 @@
+import { LoginsPanel } from "./LoginGate.jsx";
+import { sb } from "./storage";
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import jsQR from "jsqr";
@@ -6055,6 +6057,11 @@ function SettingsModal({ team, onAddTeamMember, onRemoveTeamMember, goals, onGoa
         <div className="flex items-center justify-between mb-4">
           <div style={{ fontWeight: 800, fontSize: 16 }}>Settings</div>
           <CloseBtn onClose={onClose} />
+        </div>
+
+        {/* Who's logged in, PINs, log out (Ero, Dec 25). */}
+        <div className="mb-5 p-3 rounded-sm" style={{ background: C.paper, border: `1px solid ${C.kraftDark}` }}>
+          <LoginsPanel sb={sb} colors={{ text: C.ink, faint: C.faint, line: C.kraftDark, accent: C.redwood }} />
         </div>
 
         {/* Beta of the new order flow. Kept to this device, so trying it

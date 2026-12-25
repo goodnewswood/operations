@@ -76,3 +76,8 @@ one database, so a change in either shows up in both.
   off counts, floor pickers and square-foot totals.
 - This app never shows money. Prices live in GNWS Office. One exception Ero asked for: the Walk-in Prices tab (`WalkInPricesTab`), retail per-board prices for the crew to quote walk-in customers.
 - Assume $20/hour for labor unless Ero says otherwise.
+
+## Logins (Dec 25, 2026)
+
+- Everyone logs in with their name and a 4-digit PIN they pick the first time (`src/LoginGate.jsx`, same file in Office and Purchasing). Names come from the crew list (`gnws-shared-team-v1`). Each name is a Supabase Auth user `<name>@crew.gnws.app`; the PIN becomes the password `GNWS-<pin>-pin`. Database functions: `gnws_login_names`, `gnws_pick_pin`, `gnws_me`, `gnws_reset_pin` (Ero and Leo only), table `crew_logins`.
+- The database only answers logged-in users. Server code and scripts log in as "GNWS Automations" through `scripts/sb-auth.mjs` (`GNWS_BOT_EMAIL`, `GNWS_BOT_PASSWORD` in Vercel and `.env`). Never read or write Supabase with the bare anon key in new server code.

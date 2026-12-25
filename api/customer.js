@@ -4,13 +4,14 @@
    the page does changes anything. */
 
 import { validToken, canHavePortal, customerView } from "../src/customerPortal.js";
+import { sbAuth } from "../scripts/sb-auth.mjs";
 
 const SB_URL = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
 const SB_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY;
-const headers = { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}` };
+// Logged in as GNWS Automations (scripts/sb-auth.mjs).
 
 async function read(table, key) {
-  const res = await fetch(`${SB_URL}/rest/v1/${table}?key=eq.${encodeURIComponent(key)}&select=value`, { headers });
+  const res = await fetch(`${SB_URL}/rest/v1/${table}?key=eq.${encodeURIComponent(key)}&select=value`, { headers: await sbAuth() });
   if (!res.ok) throw new Error(`reading ${key}: HTTP ${res.status}`);
   let v = (await res.json())[0]?.value ?? null;
   if (typeof v === "string") v = JSON.parse(v);
