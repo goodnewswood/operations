@@ -16247,14 +16247,13 @@ export default function App() {
 
   if (!loaded) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center px-6 text-center" style={{ background: C.paper, fontFamily: MONO, color: C.faint }}>
-        <div>Loading shared data…</div>
+      <LogoLoader label="Loading shared data…">
         {loadError && (
-          <div className="mt-3 text-xs" style={{ color: C.redwood, maxWidth: 360 }}>
+          <div className="px-6 text-center text-xs" style={{ color: "#f0a58a", maxWidth: 360, fontFamily: MONO }}>
             Can't reach the database right now ({loadError}). Nothing is lost. Trying again every 15 seconds.
           </div>
         )}
-      </div>
+      </LogoLoader>
     );
   }
 
@@ -16634,6 +16633,22 @@ export default function App() {
           />
         )}
       </main>
+    </div>
+  );
+}
+
+// The loading screen: the GNWS beaver with a light running along the edges of
+// the letters. Its styles live in index.html, so the same screen shows before
+// the app's code arrives and while the data loads.
+function LogoLoader({ label = "Loading…", children }) {
+  return (
+    <div className="gnws-loader">
+      <div className="gnws-logo">
+        <img src="/gnws-logo.webp" alt="Good News Wood Salvation" />
+        <div className="gnws-glow"><div className="gnws-light" /></div>
+      </div>
+      <div className="gnws-loader-text">{label}</div>
+      {children}
     </div>
   );
 }

@@ -11,9 +11,24 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="GNWS Ops" />
     <title>GNWS Ops</title>
+    <!-- Loading screen: the GNWS beaver, with a light running along the edges of the letters. -->
+    <style>
+      @property --gnws-a { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+      @keyframes gnws-spin { to { --gnws-a: 360deg; } }
+      @keyframes gnws-breathe { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+      .gnws-loader { position: fixed; inset: 0; z-index: 9999; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: radial-gradient(circle at 50% 45%, #3a2f26 0%, #221D19 65%); }
+      .gnws-logo { position: relative; width: min(64vw, 300px); aspect-ratio: 1; }
+      .gnws-logo img { width: 100%; height: 100%; display: block; }
+      .gnws-glow { position: absolute; inset: 0; filter: drop-shadow(0 0 4px #ffe9a8) drop-shadow(0 0 10px #ffb84d); pointer-events: none; }
+      .gnws-light { position: absolute; inset: 0; -webkit-mask: url(/gnws-logo-edge.png) center / 100% 100% no-repeat; mask: url(/gnws-logo-edge.png) center / 100% 100% no-repeat;
+        background: conic-gradient(from var(--gnws-a), transparent 0deg, transparent 110deg, rgba(255,220,140,.35) 140deg, #fff8dc 172deg, #ffffff 180deg, transparent 188deg, transparent 290deg, rgba(255,220,140,.35) 320deg, #fff8dc 352deg, #ffffff 360deg);
+        animation: gnws-spin 2.4s linear infinite; }
+      .gnws-loader-text { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .12em; text-transform: uppercase; color: #d9c7a8; animation: gnws-breathe 1.6s ease-in-out infinite; }
+      @media (prefers-reduced-motion: reduce) { .gnws-light { animation-duration: 8s; } }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><div class="gnws-loader"><div class="gnws-logo"><img src="/gnws-logo.webp" alt="Good News Wood Salvation" /><div class="gnws-glow"><div class="gnws-light"></div></div></div><div class="gnws-loader-text">Loading…</div></div></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>
