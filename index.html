@@ -23,12 +23,13 @@
       .gnws-light { position: absolute; inset: 0; -webkit-mask: url(/gnws-logo-edge.png) center / 100% 100% no-repeat; mask: url(/gnws-logo-edge.png) center / 100% 100% no-repeat;
         background: conic-gradient(from var(--gnws-a), transparent 0deg, transparent 110deg, rgba(255,220,140,.35) 140deg, #fff8dc 172deg, #ffffff 180deg, transparent 188deg, transparent 290deg, rgba(255,220,140,.35) 320deg, #fff8dc 352deg, #ffffff 360deg);
         animation: gnws-spin 2.4s linear infinite; }
+      .gnws-app-name { margin-top: 4px; font: 800 22px/1.1 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: .02em; color: #fff3d6; text-shadow: 0 0 12px rgba(255,184,77,.45); }
       .gnws-loader-text { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .12em; text-transform: uppercase; color: #d9c7a8; animation: gnws-breathe 1.6s ease-in-out infinite; }
       @media (prefers-reduced-motion: reduce) { .gnws-light { animation-duration: 8s; } }
     </style>
   </head>
   <body>
-    <div id="root"><div class="gnws-loader"><div class="gnws-logo"><img src="/gnws-logo.webp" alt="Good News Wood Salvation" /><div class="gnws-glow"><div class="gnws-light"></div></div></div><div class="gnws-loader-text">Loading…</div></div></div>
+    <div id="root"><div class="gnws-loader"><div class="gnws-logo"><img src="/gnws-logo.webp" alt="Good News Wood Salvation" /><div class="gnws-glow"><div class="gnws-light"></div></div></div><div class="gnws-app-name">GNWS Ops</div><div class="gnws-loader-text">Loading…</div></div></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>
