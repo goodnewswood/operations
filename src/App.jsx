@@ -57,7 +57,12 @@ const C = {
   gold: "#B8862B",
 };
 
-const MONO = "ui-monospace, SFMono-Regular, Menlo, monospace";
+// Body text and labels: Nunito, rounded and easy to read (Ero wanted the app
+// prettier than the old typewriter font, Dec 25). Numbers stay lined up.
+const MONO = "'Nunito Variable', 'Nunito', system-ui, -apple-system, 'Segoe UI', sans-serif";
+// The bubbly lettering from the logo, for the app name and big headings.
+const DISPLAY = "'Luckiest Guy', 'Nunito Variable', system-ui, sans-serif";
+const H_DISPLAY = { fontFamily: DISPLAY, fontWeight: 400, letterSpacing: "0.03em" };
 
 // Sales-side sister app — same Supabase data, adds quotes and converts
 // them to/from work orders here. See KEY.quotes-less note: Ops itself
@@ -1480,7 +1485,7 @@ function ReorderScanModal({ product, reorders, team, me, onPickMe, onRequest, on
             <div style={big}>This card's item isn't in GNWS Ops anymore. Let Ero know so he can print a new one.</div>
           ) : (
             <>
-              <div style={{ fontWeight: 800, fontSize: 18 }}>{product.name}</div>
+              <div style={{ ...H_DISPLAY, fontSize: 18 }}>{product.name}</div>
               <div className="text-xs mb-3" style={{ fontFamily: MONO, color: C.faint }}>
                 {product.sku} · {num(Number(product.onHand) || 0)} {product.unitLabel || "ea"} on hand
                 {product.shelfSpot ? ` · ${product.shelfSpot}` : ""}
@@ -2211,48 +2216,17 @@ function useBackLayer(active, close) {
   }, [active]);
 }
 
-function WhoSelect({ team, current, onChange, onAddMember, onDark = false, big = false }) {
-  const [adding, setAdding] = useState(false);
-  const [newName, setNewName] = useState("");
+// Who's doing this: the person logged in (name + PIN, Dec 25). Everything
+// that used to ask "who are you?" shows the login instead.
+function WhoSelect({ current, onDark = false, big = false }) {
   return (
-    <div className="flex items-center gap-2">
-      <User size={14} style={{ color: C.kraftDark }} />
-      {adding ? (
-        <div className="flex items-center gap-1">
-          <input
-            autoFocus style={{ ...inputStyle, width: 120, padding: "4px 8px", fontSize: 13 }}
-            value={newName} onChange={(e) => setNewName(e.target.value)}
-            placeholder="Name"
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && newName.trim()) { onAddMember(newName.trim()); onChange(newName.trim()); setAdding(false); setNewName(""); }
-              if (e.key === "Escape") { setAdding(false); setNewName(""); }
-            }}
-          />
-          <button onClick={() => { if (newName.trim()) { onAddMember(newName.trim()); onChange(newName.trim()); } setAdding(false); setNewName(""); }} style={{ color: C.kraftDark }}><Check size={14} /></button>
-        </div>
-      ) : (
-        <select
-          style={{
-            ...inputStyle,
-            width: big ? "100%" : 140,
-            padding: big ? "10px 12px" : "4px 8px",
-            fontSize: big ? 16 : 13,
-            ...(onDark ? { background: "transparent", color: "#fff", borderColor: "#4a423a" } : null),
-          }}
-          value={current || ""}
-          onChange={(e) => (e.target.value === "__add" ? setAdding(true) : onChange(e.target.value))}
-        >
-          <option value="">Who's working?</option>
-          {team.map((t) => <option key={t} value={t}>{t}</option>)}
-          <option value="__add">+ Add name…</option>
-        </select>
-      )}
+    <div className="flex items-center gap-2" style={{ fontSize: big ? 17 : 13, fontWeight: 800, color: onDark ? "#fff" : C.ink, padding: big ? "8px 0" : 0 }}>
+      <User size={big ? 16 : 14} style={{ color: onDark ? C.gold : C.kraftDark }} />
+      <span>{current || "Logging in…"}</span>
     </div>
   );
 }
 
-// What a painted line will use, and whether the shelf can cover it once
-// every other open order's paint is taken out too.
 function LinePaintNeed({ line, wo, products, workOrders }) {
   const need = linePaintNeed(line, wo, products);
   if (!need) return null;
@@ -2354,7 +2328,7 @@ function PaintAlert({ workOrders, products, goTab, dismissed }) {
   );
 }
 
-function Dashboard({ workOrders, products, sortLog, onOpenWO, goTab, whoWorking, customerUpdates, customers, sender, onCustomerUpdate }) {
+function Dashboard({ workOrders, products, sortLog, onOpenWO, goTab, whoWorking }) {
   const byStatus = STATUS_FLOW.reduce((acc, s) => ({ ...acc, [s]: workOrders.filter((w) => w.status === s).length }), {});
   const todaysSorts = sortLog.filter((s) => s.date === today());
   const [reorderKind, setReorderKind] = useState(null); // "wood" | "nonwood" | null
@@ -2411,10 +2385,6 @@ function Dashboard({ workOrders, products, sortLog, onOpenWO, goTab, whoWorking,
 
   return (
     <div>
-      <CustomerUpdatesPanel
-        updates={customerUpdates} customers={customers || []} products={products}
-        sender={sender} onHandled={onCustomerUpdate} onOpenWO={onOpenWO}
-      />
       <PaintAlert workOrders={workOrders} products={products} goTab={goTab} dismissed={dismissed} />
       <HiddenNote keys={visibleShortages.length ? [] : hiddenShortages} restore={dismissed.restore} />
       {visibleShortages.length > 0 && (
@@ -3173,7 +3143,7 @@ function WorkOrderBoard({ workOrders, customers, products, goals, onOpen, onNew,
 
       {view === "cards" && (shown.length === 0 ? (
         <div className="rounded-sm p-10 text-center" style={{ background: C.panel, border: `1px dashed ${C.kraftDark}` }}>
-          <div style={{ fontWeight: 800, fontSize: 18 }}>No work orders</div>
+          <div style={{ ...H_DISPLAY, fontSize: 18 }}>No work orders</div>
           <div className="mt-1 mb-4 text-sm" style={{ color: C.faint }}>Create one to get the crew started.</div>
           <Btn kind="primary" onClick={onNew}><Plus size={14} /> New work order</Btn>
         </div>
@@ -4054,7 +4024,7 @@ function WoTimers({ wo }) {
 /* ---------------- Work order history ----------------
    Who did what to a work order, and when, shown at the bottom of the
    work order. There's no login, so "who" is the name this device was
-   set to in the header (DeviceUserPicker).
+   logged in on this device (name + PIN).
 
    Entries live in their own collection, not on the work order: two
    people editing the same order at once would otherwise overwrite each
@@ -4273,22 +4243,6 @@ function usePrintLog(label, onLog) {
 
 // Who's using this device. There's no login, so the history can only say
 // who did something if the device knows. Pick once; it's remembered here.
-function DeviceUserPicker({ team, value, onChange }) {
-  const names = [...new Set([...(team || []), ...(value ? [value] : [])])];
-  return (
-    <label className="flex items-center gap-1 min-w-0" style={{ color: value ? "rgba(255,255,255,0.65)" : C.gold }} title="Who's using this device. Shows in work order history.">
-      <Users size={14} className="shrink-0" />
-      <select
-        value={value} onChange={(e) => onChange(e.target.value)}
-        style={{ background: "transparent", color: value ? "#fff" : C.gold, border: `1px solid ${value ? "#4a423a" : C.gold}`, borderRadius: 2, padding: "2px 4px", fontFamily: MONO, fontSize: 12, maxWidth: 120, minWidth: 0 }}
-      >
-        <option value="" style={{ color: C.ink }}>Who are you?</option>
-        {names.map((n) => <option key={n} value={n} style={{ color: C.ink }}>{n}</option>)}
-      </select>
-    </label>
-  );
-}
-
 // Who's on this order. Tap names to put them on or take them off; the
 // order then shows on the board card and in that person's My Week tab.
 // Names come from the crew list (Settings), plus anyone already on it.
@@ -4487,289 +4441,6 @@ function WorkTimeEditor({ entry, team, onAddTeamMember, onSave, onCancel }) {
         </div>
       </div>
     </div>
-  );
-}
-
-/* ---------------- Customer updates ----------------
-   When an order is packed, ships, or a date the customer was already
-   given moves, the customer should hear about it. Nothing is sent on its
-   own: the order shows up under "Customer updates to send", and Email
-   customer opens a ready-written email in the mail app to read and send.
-   Emailing or skipping is written to the order's history, and that's
-   also what takes it off the list.
-
-   It's all worked out from the work order history, so there's no second
-   record to keep in step. An update is waiting when the order reached
-   that moment after the last time that update was handled, and it's
-   still true now: an order dragged back out of Packed isn't waiting on a
-   "packed" email any more. History starts Sep 15, 2026, so nothing from
-   before then turns up. GNWS Office has the same code. */
-
-const UPDATE_DATE_FIELDS = { readyByDate: "ready date", shipDate: "ship date" };
-
-// Was this history line an email going out, or a skip? Newer lines say so
-// in `how`; older ones only in their wording.
-const updHow = (h) => h.how || (/^Skipped/.test(h.label || "") ? "skipped" : "sent");
-
-// Every customer update for an order's current state. Ones not dealt with
-// yet come back with handled: null. Ones already emailed or skipped come
-// back too, with who and when, so the button can say so and still offer a
-// resend instead of vanishing the moment it's clicked.
-function pendingCustomerUpdates(workOrders, history, statusLabel) {
-  const byWo = {};
-  (history || []).forEach((h) => { (byWo[h.woId] = byWo[h.woId] || []).push(h); });
-  const out = [];
-  (workOrders || []).forEach((wo) => {
-    if (wo.archived) return;
-    const entries = (byWo[wo.id] || []).slice().sort((a, b) => String(a.at).localeCompare(String(b.at)));
-    const handledList = (kind) => entries.filter((h) => h.field === "customerUpdate" && h.update === kind);
-    const lastHandled = (kind, after = "") => {
-      const h = handledList(kind).filter((x) => x.at > after).pop();
-      return h ? { at: h.at, by: h.by || "", how: updHow(h) } : null;
-    };
-    ["packed", "shipped"].forEach((kind) => {
-      if ((wo.status || "not_started") !== kind) return;
-      const reached = entries.filter((h) => h.field === "status" && h.to === statusLabel[kind]).pop();
-      if (!reached) return;
-      out.push({ key: `${wo.id}:${kind}`, wo, kind, since: reached.at, handled: lastHandled(kind, reached.at) });
-    });
-    // A new date on an order that's already gone isn't news to anyone.
-    if (wo.status === "shipped") return;
-    // Both dates usually move together, and that's one piece of news, not
-    // two, so every date that moved on an order goes out as one update.
-    // Dates that moved since the last time this went out are pending. If
-    // none did, the last batch that went out is shown as handled.
-    const dateHandles = handledList("date").map((h) => h.at);
-    const datesBetween = (after, upTo) => Object.keys(UPDATE_DATE_FIELDS).map((field) => {
-      // Only a date that was already set counts. Setting one for the
-      // first time isn't a change the customer was told about.
-      const changes = entries.filter((h) => h.field === field && h.from && h.at > after && (!upTo || h.at <= upTo));
-      if (!changes.length) return null;
-      const from = changes[0].from;
-      const to = upTo ? histText(changes[changes.length - 1].to) : histText(wo[field]);
-      return to && to !== from ? { field, from, to, at: changes[changes.length - 1].at } : null;
-    }).filter(Boolean);
-    const done = dateHandles[dateHandles.length - 1] || "";
-    const pending = datesBetween(done);
-    if (pending.length) {
-      out.push({ key: `${wo.id}:date`, wo, kind: "date", dates: pending, since: pending.map((d) => d.at).sort().pop(), handled: null });
-    } else if (done) {
-      const prev = dateHandles[dateHandles.length - 2] || "";
-      const sentDates = datesBetween(prev, done);
-      if (sentDates.length) out.push({ key: `${wo.id}:date`, wo, kind: "date", dates: sentDates, since: sentDates.map((d) => d.at).sort().pop(), handled: lastHandled("date", prev) });
-    }
-  });
-  return out.sort((a, b) => String(b.since).localeCompare(String(a.since)));
-}
-
-const updCap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
-const updDate = (d, opts) => {
-  const x = new Date(`${d}T12:00:00`);
-  return Number.isNaN(x.getTime()) ? d : x.toLocaleDateString("en-US", opts);
-};
-const updLongDate = (d) => updDate(d, { weekday: "long", month: "long", day: "numeric" });
-const updShortDate = (d) => updDate(d, { month: "short", day: "numeric" });
-
-// "#2026-2582" for our own orders. Orders that came in from Shopify or
-// Etsy use that store's number instead, since it's what's on the buyer's
-// receipt.
-function updOrderRef(wo) {
-  if (wo.sourceRef && wo.customerPO) return `#${String(wo.customerPO).replace(/^.*#/, "")}`;
-  const m = /^[A-Z]+-(\d{4}-\d+)/.exec(wo.number || "");
-  return m ? `#${m[1]}` : wo.number || "";
-}
-
-// Who the email goes to. Online orders sit under a catch-all customer
-// ("Shopify Customer"), so the real buyer is whoever order intake wrote
-// into the notes; everyone else is their customer record.
-function updRecipient(wo, customer) {
-  const notes = wo.sourceRef ? String(wo.notes || "") : "";
-  const buyerEmail = /\bEmail\s+([^\s@]+@[^\s@]+\.[A-Za-z]{2,})/.exec(notes)?.[1] || "";
-  const buyerName = /\bby ([^.\n]+)\.\s*$/.exec(notes.split("\n")[0] || "")?.[1] || "";
-  const name = buyerName || customer?.contact || "";
-  return { email: buyerEmail || customer?.email || "", first: name.trim().split(/\s+/)[0] || "" };
-}
-
-// "ready date and ship date have moved from A to B" when they moved
-// together, each one named separately when they didn't.
-function updDatesText(dates, fmt, full) {
-  const moved = (plural) => (full ? (plural ? "have moved" : "has moved") : "moved");
-  const same = dates.every((d) => d.from === dates[0].from && d.to === dates[0].to);
-  if (same) return `${dates.map((d) => UPDATE_DATE_FIELDS[d.field]).join(" and ")} ${moved(dates.length > 1)} from ${fmt(dates[0].from)} to ${fmt(dates[0].to)}`;
-  return dates.map((d) => `${UPDATE_DATE_FIELDS[d.field]} ${moved(false)} from ${fmt(d.from)} to ${fmt(d.to)}`).join(", and the ");
-}
-
-function updWhat(u) {
-  if (u.kind === "packed") return "packed and ready";
-  if (u.kind === "shipped") return "shipped";
-  return updDatesText(u.dates, updShortDate, false);
-}
-
-// Tracking for the shipped email, one block per shipment on the order:
-// carrier, number(s) and the link to that carrier's tracking page. A
-// multi-box shipment lists every box's number under one link.
-function updTrackingLines(wo) {
-  const list = (wo.shipments || []).filter((s) => s.trackingNumber);
-  if (!list.length) return [];
-  const lines = ["Tracking:"];
-  list.forEach((s) => {
-    const nums = [...new Set([s.trackingNumber, ...(s.labels || []).map((l) => l.trackingNumber).filter(Boolean)])];
-    lines.push(`  ${carrierLabel(s.carrier)}${s.service ? ` ${s.service}` : ""}: ${nums.join(", ")}`);
-    const link = trackingLink(s);
-    if (link) lines.push(`  Track it here: ${link}`);
-  });
-  return lines;
-}
-
-function customerUpdateEmail(u, { customer, products, brandKey, sender }) {
-  const wo = u.wo;
-  const brand = BRANDS[brandKey] || BRANDS.ethica;
-  const { first } = updRecipient(wo, customer);
-  const ref = updOrderRef(wo);
-  // A drop ship's customer is the distributor, so name their PO and who
-  // it's for. The end customer never gets these.
-  const po = isBlindShip(wo, customer) && wo.customerPO && !wo.sourceRef ? ` (your PO # ${wo.customerPO})` : "";
-  const forWhom = isBlindShip(wo, customer) && shipToName(wo.shipTo) ? ` for ${shipToName(wo.shipTo)}` : "";
-  const order = `order ${ref}${po}${forWhom}`;
-  const items = (wo.lines || [])
-    .map((l) => ({ l, p: products.find((x) => x.id === l.productId) }))
-    .filter(({ p }) => !isShelfStock(p))
-    .map(({ l, p }) => {
-      const unit = l.displayUnit || "sf";
-      return `  ${fmtConv(convertQty(p, l.qtySF, "sf", unit))} ${unitLabel(unit)}, ${p ? p.name : (l.desc || "custom item")}`;
-    });
-
-  let subject, news, tracking = [];
-  if (u.kind === "packed") {
-    subject = `Your order ${ref} is packed and ready`;
-    news = `Your ${order} is packed and ready to ship.${wo.shipDate ? ` We're planning to ship it on ${updLongDate(wo.shipDate)}.` : ""}`;
-  } else if (u.kind === "shipped") {
-    const day = wo.shippedAt ? new Date(wo.shippedAt).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" }) : "";
-    subject = `Your order ${ref} has shipped`;
-    news = `Your ${order} shipped${day ? ` on ${day}` : ""}.${wo.shipVia ? ` It's on its way by ${wo.shipVia}.` : ""}`;
-    tracking = updTrackingLines(wo);
-  } else {
-    subject = `An update on your order ${ref}`;
-    news = `A quick update on your ${order}: the ${updDatesText(u.dates, updLongDate, true)}.`;
-  }
-  const signature = !sender || /^ero\b/i.test(sender) ? ["Ero Gorski", brand.name, "630-484-3242"] : [sender, brand.name];
-  const body = [
-    `Hi ${first || "there"},`, "", news, "",
-    ...(tracking.length ? [...tracking, ""] : []),
-    ...(items.length ? ["On this order:", ...items, ""] : []),
-    "If you have any questions, just reply to this email.", "",
-    "Thanks,", ...signature,
-  ].join("\n");
-  return { subject, body };
-}
-
-// Customer emails open as a Gmail draft in one of the shop's accounts.
-// A mailto link handed them to whatever mail app the device defaults to,
-// which on Ero's machine was Private Email, not where the shop's mail is.
-const SEND_FROM = ["ethicawood@gmail.com", "info@ethicawood.com", "ero@ethicawood.com"];
-const SEND_FROM_KEY = "gnws-send-from";
-const readSendFrom = () => { try { const v = localStorage.getItem(SEND_FROM_KEY); return SEND_FROM.includes(v) ? v : SEND_FROM[0]; } catch { return SEND_FROM[0]; } };
-function gmailComposeUrl({ from, to, subject, body }) {
-  // encodeURIComponent, not URLSearchParams: that writes spaces as "+",
-  // which Gmail can show as literal plus signs in the draft.
-  // On a phone, Gmail's web compose link lands on a dead page instead of a
-  // draft, so phones get a mailto, which opens the Gmail app.
-  if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "")) {
-    return `mailto:${to || ""}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-  }
-  const q = { view: "cm", fs: "1", to: to || "", su: subject, body };
-  return `https://mail.google.com/mail/u/${encodeURIComponent(from)}/?${Object.entries(q).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&")}`;
-}
-
-function CustomerUpdateItem({ u, customer, products, sender, onHandled, onOpenWO }) {
-  const [brandKey, setBrandKey] = useState("ethica");
-  const [from, setFrom] = useState(readSendFrom);
-  const pickFrom = (v) => { setFrom(v); try { localStorage.setItem(SEND_FROM_KEY, v); } catch { /* just this visit */ } };
-  const { email } = updRecipient(u.wo, customer);
-  const who = customer?.company || u.wo.customerName || "No customer";
-  const title = u.wo.title || u.wo.number;
-  const h = u.handled;
-  const sentBefore = h?.how === "sent";
-  const when = h ? new Date(h.at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
-  const send = () => {
-    // Already went out once: say so, since the customer may already have
-    // it. Still allowed, for when the draft never actually got sent.
-    if (sentBefore && !window.confirm(`This update was already emailed ${when}${h.by ? ` by ${h.by}` : ""}, so the customer may have it.\n\nSend it again?`)) return;
-    const { subject, body } = customerUpdateEmail(u, { customer, products, brandKey, sender });
-    const url = gmailComposeUrl({ from, to: email, subject, body });
-    if (url.startsWith("mailto:")) window.location.href = url;
-    else window.open(url, "_blank", "noopener");
-    onHandled(u, "sent", brandKey);
-  };
-  return (
-    <div className="px-4 py-3 flex flex-wrap items-center gap-x-3 gap-y-2" style={{ borderBottom: `1px solid ${C.kraft}`, background: h ? C.paper : "transparent" }}>
-      <div className="flex-1" style={{ minWidth: 200 }}>
-        <div style={{ fontWeight: 700 }}>
-          {onOpenWO ? <button onClick={() => onOpenWO(u.wo.id)} className="text-left hover:underline">{title}</button> : title}
-        </div>
-        <div className="text-sm" style={{ color: C.faint }}>
-          {who} · <span style={{ color: C.ink, fontWeight: 700 }}>{updCap(updWhat(u))}</span>
-        </div>
-        {email
-          ? <div className="text-xs" style={{ fontFamily: MONO, color: C.faint }}>to {email}</div>
-          : <div className="text-xs" style={{ color: C.warn }}>No email on file, so the email opens without an address.</div>}
-        {isBlindShip(u.wo, customer) && <div className="text-xs" style={{ color: C.faint }}>Drop ship: this goes to {who}, never to their customer.</div>}
-        {u.kind === "shipped" && (
-          (u.wo.shipments || []).some((x) => x.trackingNumber)
-            ? <div className="text-xs" style={{ color: C.faint }}>Includes tracking: {(u.wo.shipments || []).filter((x) => x.trackingNumber).map((x) => `${carrierLabel(x.carrier)} ${x.trackingNumber}`).join(", ")}</div>
-            : <div className="text-xs" style={{ color: C.warn }}>No tracking on this order. Add it under Shipping on the work order first if it has one.</div>
-        )}
-        {h && (
-          <div className="text-xs mt-0.5 flex items-center gap-1" style={{ color: sentBefore ? C.moss : C.faint, fontWeight: 700 }}>
-            {sentBefore ? <Check size={12} /> : null}
-            {sentBefore ? "Emailed" : "Skipped"} {when}{h.by ? ` by ${h.by}` : ""}
-          </div>
-        )}
-      </div>
-      <select value={brandKey} onChange={(e) => setBrandKey(e.target.value)} style={{ ...inputStyle, width: "auto" }} title="Which company the email is written as">
-        <option value="ethica">As Ethica Wood</option>
-        <option value="gnws">As Good News Wood</option>
-      </select>
-      <select value={from} onChange={(e) => pickFrom(e.target.value)} style={{ ...inputStyle, width: "auto", fontFamily: MONO, fontSize: 12 }} title="Which Gmail account the draft opens in">
-        {SEND_FROM.map((a) => <option key={a} value={a}>From {a}</option>)}
-      </select>
-      {h
-        ? <Btn onClick={send}><Mail size={13} /> {sentBefore ? "Resend" : "Send anyway"}</Btn>
-        : <Btn kind="primary" onClick={send}><Mail size={13} /> Email customer</Btn>}
-      {!h && <Btn onClick={() => onHandled(u, "skipped")}>Skip</Btn>}
-    </div>
-  );
-}
-
-function CustomerUpdatesPanel({ updates, customers, products, sender, onHandled, onOpenWO }) {
-  if (!updates?.length) return null;
-  const toSend = updates.filter((u) => !u.handled).length;
-  return (
-    <div className="rounded-sm overflow-hidden mb-4" style={{ background: C.panel, border: `1px solid ${toSend ? C.gold : C.kraftDark}`, borderLeft: `4px solid ${toSend ? C.gold : C.kraftDark}` }}>
-      <div className="px-4 py-3 flex items-center gap-2" style={{ borderBottom: `1px solid ${C.kraft}`, fontWeight: 800 }}>
-        <Mail size={16} style={{ color: C.gold }} /> Customer updates{toSend ? " to send" : ""}
-        {toSend > 0 && <span style={{ fontFamily: MONO, fontSize: 12, color: C.faint }}>{toSend}</span>}
-      </div>
-      {updates.map((u) => (
-        <CustomerUpdateItem
-          key={u.key} u={u} customer={customers.find((c) => c.id === u.wo.customerId)}
-          products={products} sender={sender} onHandled={onHandled} onOpenWO={onOpenWO}
-        />
-      ))}
-    </div>
-  );
-}
-
-function CustomerUpdatesBadge({ count, onClick }) {
-  if (!count) return null;
-  return (
-    <button
-      onClick={onClick} title={`${count} customer update${count === 1 ? "" : "s"} waiting to be sent`}
-      className="flex items-center gap-1 px-2 py-1 rounded-sm hover:opacity-85"
-      style={{ background: C.gold, color: "#fff", fontFamily: MONO, fontSize: 12, fontWeight: 800 }}
-    >
-      <Mail size={13} /> {count}
-    </button>
   );
 }
 
@@ -5668,7 +5339,6 @@ function WorkOrderDetail({ me, onCreateProduct, wo, customers, products, goals, 
         </div>
       )}
 
-      <CustomerUpdatesPanel updates={updates} customers={customers} products={products} sender={sender} onHandled={onCustomerUpdate} />
 
       {/* Kept tight on purpose: the crew needs the job, who it's for, where
           it goes and when, then the buttons. Everything else lives below. */}
@@ -7582,9 +7252,10 @@ function InventoryTab({ products, onChange, invLog, activeId, setActiveId, workO
 
   return (
     <div className="max-w-5xl mx-auto">
-      <div className="flex items-center justify-between mb-3">
-        <div style={{ fontWeight: 800, fontSize: 18 }}>Inventory</div>
-        <div className="flex gap-2">
+      {/* Buttons wrap under the title on a phone instead of pushing the page sideways. */}
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <div style={{ ...H_DISPLAY, fontSize: 18 }}>Inventory</div>
+        <div className="flex flex-wrap gap-2">
           <Btn onClick={() => setCountEntryOpen(true)}><ClipboardList size={14} /> Enter counts</Btn>
           <Btn onClick={() => setCountSheetOpen(true)}><Printer size={14} /> Count sheet</Btn>
           {/* Red reorder cards for every shelf item on this tab, six to a page. */}
@@ -10110,7 +9781,7 @@ function LogOverlay({ job, queued, onClose, onTimeOnly, onBackToClock, children 
       <div className="max-w-2xl mx-auto">
         <div className="flex items-start justify-between mb-3 gap-2">
           <div>
-            <div style={{ fontWeight: 800, fontSize: 18 }}>Log the work: {stepLabel(job.step)}</div>
+            <div style={{ ...H_DISPLAY, fontSize: 18 }}>Log the work: {stepLabel(job.step)}</div>
             <div style={{ fontFamily: MONO, fontSize: 12, color: C.faint }}>
               {job.label || (job.step === "sorting" ? "Scanned unit" : "")}
               {queued.length ? ` · then ${queued.map((q) => stepLabel(q.step)).join(", ")}` : ""}
@@ -10424,7 +10095,7 @@ function RunsTab({ runs, onRunsChange, workOrders, onWorkOrdersChange, products,
   return (
     <div className="max-w-3xl">
       <div className="flex items-center justify-between mb-3 gap-2 flex-wrap">
-        <div style={{ fontWeight: 800, fontSize: 20 }}>Runs</div>
+        <div style={{ ...H_DISPLAY, fontSize: 20 }}>Runs</div>
         <Btn onClick={() => setBuilder({ stock: true, step: "rip" })}><Plus size={14} /> New run</Btn>
       </div>
 
@@ -10531,7 +10202,7 @@ function WalkInPricesTab({ products }) {
 
   return (
     <div className="max-w-3xl">
-      <div style={{ fontWeight: 800, fontSize: 20 }}>Walk-in prices</div>
+      <div style={{ ...H_DISPLAY, fontSize: 20 }}>Walk-in prices</div>
       <div className="text-sm mb-4" style={{ color: C.faint }}>
         Per board, for retail and walk-in customers. Tap a price to add up an order.
         Old growth, mushroom wood and big orders: ask Ero.
@@ -10546,7 +10217,7 @@ function WalkInPricesTab({ products }) {
               onChange={(e) => setCount(e.target.value.replace(/[^0-9]/g, ""))}
               style={{ ...inputStyle, width: 170 }}
             />
-            {total !== null && <div style={{ fontWeight: 800, fontSize: 22 }}>= {money(total)}</div>}
+            {total !== null && <div style={{ ...H_DISPLAY, fontSize: 22 }}>= {money(total)}</div>}
           </>
         ) : (
           <div className="text-sm" style={{ color: C.faint }}>Tap any price below to start.</div>
@@ -12325,7 +11996,7 @@ function ScheduleTab({ schedule, onChange, team, workOrders, me, onOpenWO }) {
   if (view === "calendar") return (
     <div className="max-w-6xl mx-auto">
       <div className="flex items-center justify-between flex-wrap gap-2 mb-4">
-        <div style={{ fontWeight: 800, fontSize: 18 }}>Schedule</div>
+        <div style={{ ...H_DISPLAY, fontSize: 18 }}>Schedule</div>
         {viewSwitch}
       </div>
       <ScheduleCalendar schedule={schedule} onChange={onChange} team={team} workOrders={workOrders} onOpenWO={onOpenWO} />
@@ -12337,7 +12008,7 @@ function ScheduleTab({ schedule, onChange, team, workOrders, me, onOpenWO }) {
       <div className="mb-3">{viewSwitch}</div>
       <div className="flex items-center justify-between flex-wrap gap-2 mb-4">
         <div>
-          <div style={{ fontWeight: 800, fontSize: 18 }}>Schedule</div>
+          <div style={{ ...H_DISPLAY, fontSize: 18 }}>Schedule</div>
           <div style={{ fontFamily: MONO, fontSize: 12, color: C.faint }}>
             Week of {dayLabel(days[0])} · {fmtHours(scheduleHours(weekRows))} hours planned
           </div>
@@ -12479,7 +12150,7 @@ function ForgotClockOut({ shift, onSave }) {
   );
 }
 
-function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAddTeamMember, runGrouped, haul, onHaulChange, drives, onDrivesChange, sortLog, workOrders, onUpdateSort, onPatchSort, onOpenWO, me }) {
+function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAddTeamMember, runGrouped, haul, onHaulChange, drives, onDrivesChange, sortLog, workOrders, onUpdateSort, onPatchSort, onOpenWO, me, isManager = false }) {
   const [view, setView] = useState("clock");
   const [day, setDay] = useState(localToday());
   const [editingId, setEditingId] = useState(null);
@@ -12640,11 +12311,10 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
           )}
           {myDrives.length > 0 && (
             <div className="mt-2">
-              <div style={{ fontFamily: MONO, fontSize: 11, color: C.faint }}>DRIVING TO PAY YOU BACK</div>
+              <div style={{ fontFamily: MONO, fontSize: 11, color: C.faint }}>DRIVING LOGGED</div>
               {myDrives.map((e) => (
                 <div key={e.id} style={{ ...row, borderTop: "none", padding: "2px 0" }}>
                   <span>{driveText(e)}{e.note ? ` · ${e.note}` : ""}</span>
-                  <span style={{ fontFamily: MONO }}>{money(e.amount)}</span>
                 </div>
               ))}
             </div>
@@ -12684,7 +12354,7 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
     return (
       <div>
         <div className="rounded-sm p-4 mb-4" style={{ background: C.panel, border: `1px solid ${C.kraftDark}` }}>
-          <Field label="Who's clocking in" required>
+          <Field label="Clocking in" required>
             <WhoSelect team={team} current={whoWorking} onChange={setWhoWorking} onAddMember={onAddTeamMember} big />
           </Field>
 
@@ -13054,12 +12724,12 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
     const weekTotal = weekShifts.reduce((sum, s) => sum + shiftSeconds(s, now), 0);
 
     const copyPayroll = () => {
-      const lines = [["Person", ...days.map(dayLabel), "Total (h)", ...(anyDrives ? ["Driving (h)", "Miles", "Driving pay back ($)"] : [])].join("\t")];
+      const lines = [["Person", ...days.map(dayLabel), "Total (h)", ...(anyDrives ? ["Driving (h)", "Miles"] : [])].join("\t")];
       people.forEach((p) => {
         const daily = days.map((d) => hoursDecimal(secFor(p, d)).toFixed(2));
         const total = days.reduce((sum, d) => sum + secFor(p, d), 0);
         const dr = driveFor(p);
-        lines.push([p, ...daily, hoursDecimal(total).toFixed(2), ...(anyDrives ? [dr.hours.toFixed(2), String(dr.miles), dr.amount.toFixed(2)] : [])].join("\t"));
+        lines.push([p, ...daily, hoursDecimal(total).toFixed(2), ...(anyDrives ? [dr.hours.toFixed(2), String(dr.miles)] : [])].join("\t"));
       });
       navigator.clipboard?.writeText(lines.join("\n"));
     };
@@ -13129,19 +12799,17 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
         {anyDrives && (
           <div className="rounded-sm mt-3 overflow-hidden" style={{ background: C.panel, border: `1px solid ${C.kraftDark}` }}>
             <div className="px-3 py-2 flex justify-between items-center" style={{ background: C.kraft }}>
-              <span style={{ fontFamily: MONO, fontSize: 11, color: C.faint }}>DRIVING TO PAY BACK THIS WEEK</span>
-              <span style={{ fontFamily: MONO, fontWeight: 800 }}>{money(weekDrives.reduce((a, e) => a + (Number(e.amount) || 0), 0))}</span>
+              <span style={{ fontFamily: MONO, fontSize: 11, color: C.faint }}>DRIVING THIS WEEK</span>
             </div>
             {people.filter((p) => driveFor(p).amount > 0).map((p) => {
               const dr = driveFor(p);
               return (
                 <div key={p} className="px-3 py-2 flex justify-between items-center text-sm" style={{ borderTop: `1px solid ${C.kraft}` }}>
                   <span style={{ fontWeight: 700 }}>{p} <span style={{ fontFamily: MONO, fontWeight: 400, color: C.faint }}>· {driveText(dr)}</span></span>
-                  <span style={{ fontFamily: MONO, fontWeight: 800 }}>{money(dr.amount)}</span>
                 </div>
               );
             })}
-            <div className="px-3 py-1.5 text-xs" style={{ color: C.faint, borderTop: `1px solid ${C.kraft}` }}>A pay back, not wages. Mark it paid on the Driving page.</div>
+            <div className="px-3 py-1.5 text-xs" style={{ color: C.faint, borderTop: `1px solid ${C.kraft}` }}>A pay back, not wages. The office handles paying it.</div>
           </div>
         )}
       </div>
@@ -13176,11 +12844,11 @@ function TimeClockTab({ shifts, onChange, team, whoWorking, setWhoWorking, onAdd
           onUpdateSort={onUpdateSort} onPatchSort={onPatchSort} onOpenWO={onOpenWO} />
       )}
       {view === "driving" && (
-        <DrivingView entries={drives} onChange={onDrivesChange} team={team}
+        <DrivingView entries={drives} onChange={onDrivesChange} team={team} showMoney={isManager}
           whoWorking={whoWorking} setWhoWorking={setWhoWorking} onAddTeamMember={onAddTeamMember} />
       )}
       {view === "haul" && (
-        <TrucksDumpsView entries={haul} onChange={onHaulChange} team={team}
+        <TrucksDumpsView entries={haul} onChange={onHaulChange} team={team} showMoney={isManager}
           whoWorking={whoWorking} setWhoWorking={setWhoWorking} onAddTeamMember={onAddTeamMember} />
       )}
     </div>
@@ -13261,7 +12929,7 @@ function EndOfDayView({ shifts, onShiftsChange, sortLog, workOrders, team, me, o
             {total ? `${done} of ${total} checked` : ""}
           </span>
         </div>
-        <div style={{ fontWeight: 800, fontSize: 18 }}>{shiftDay(day)}</div>
+        <div style={{ ...H_DISPLAY, fontSize: 18 }}>{shiftDay(day)}</div>
         <div className="text-sm mt-1" style={{ color: C.faint }}>
           Read each line. If it's right, tap Looks right. If it's off, tap Edit and fix it first.
         </div>
@@ -13459,7 +13127,7 @@ function SopsTab({ rows, onChange, me }) {
     return (
       <div className="max-w-3xl">
         <div className="flex items-center justify-between mb-3">
-          <div style={{ fontWeight: 800, fontSize: 20 }}>{isNew ? (e.section ? "New section" : "New SOP") : (e.section ? "Edit section" : "Edit SOP")}</div>
+          <div style={{ ...H_DISPLAY, fontSize: 20 }}>{isNew ? (e.section ? "New section" : "New SOP") : (e.section ? "Edit section" : "Edit SOP")}</div>
           <Btn onClick={() => setEditing(null)}><X size={14} /> Cancel</Btn>
         </div>
         <div className="rounded-sm p-4 space-y-3" style={{ background: C.panel, border: `1px solid ${C.kraftDark}` }}>
@@ -13513,7 +13181,7 @@ function SopsTab({ rows, onChange, me }) {
   return (
     <div className="max-w-3xl">
       <div className="flex items-center justify-between gap-2 mb-1 flex-wrap">
-        <div style={{ fontWeight: 800, fontSize: 20 }}>SOPs</div>
+        <div style={{ ...H_DISPLAY, fontSize: 20 }}>SOPs</div>
         <Btn onClick={() => setEditing({ id: uid(), section: true, title: "" })}><Plus size={14} /> New section</Btn>
       </div>
       <div className="text-sm mb-4" style={{ color: C.faint }}>How we do things here, step by step. Anyone can add to these or fix them.</div>
@@ -13597,7 +13265,7 @@ function EquipmentTab({ rows, onChange, team, me, onAddTeamMember }) {
   return (
     <div className="max-w-4xl">
       <div className="flex items-center gap-2 flex-wrap mb-4">
-        <div style={{ fontWeight: 800, fontSize: 20 }}>Vehicles & equipment</div>
+        <div style={{ ...H_DISPLAY, fontSize: 20 }}>Vehicles & equipment</div>
         <span className="flex-1" />
         <Btn kind="primary" onClick={() => setAdding(!adding)}><Plus size={14} /> Add one</Btn>
       </div>
@@ -13697,7 +13365,6 @@ function EquipmentServiceForm({ unit, rules, entry, me, onSave, onCancel }) {
         <Field label="What was done" required><input style={inputStyle} value={f.what} onChange={set("what")} placeholder="Oil change, new tires, repair" /></Field>
         <Field label="Date"><input type="date" style={inputStyle} value={f.date} onChange={set("date")} /></Field>
         <Field label="Done by"><input style={inputStyle} value={f.doneBy} onChange={set("doneBy")} placeholder="Carl (mechanic), Leo, shop name" /></Field>
-        <Field label="Total cost ($)"><input type="number" style={inputStyle} value={f.cost} onChange={set("cost")} /></Field>
         {unit.meterUnit && <Field label={`${EQ_METERS[unit.meterUnit]} at the time`}><input type="number" style={inputStyle} value={f.meter} onChange={set("meter")} /></Field>}
         {rules.length > 0 && (
           <Field label="Counts as scheduled">
@@ -13770,7 +13437,7 @@ function EquipmentDetail({ unit, of, add, patch, remove, team, me, onAddTeamMemb
         <div className="rounded-sm p-4 mb-4" style={panel}>
           <div className="flex items-start gap-2 flex-wrap">
             <div className="flex-1 min-w-0">
-              <div className="flex items-center gap-2" style={{ fontWeight: 800, fontSize: 20 }}>{unit.type === "vehicle" ? <Truck size={18} /> : <Wrench size={18} />} {unit.name}</div>
+              <div className="flex items-center gap-2" style={{ ...H_DISPLAY, fontSize: 20 }}>{unit.type === "vehicle" ? <Truck size={18} /> : <Wrench size={18} />} {unit.name}</div>
               <div className="text-sm mt-1" style={{ color: C.faint }}>
                 {[unit.plate && `Plate ${unit.plate}`, unit.serial && `VIN/serial ${unit.serial}`].filter(Boolean).join(" · ")}
               </div>
@@ -13789,10 +13456,6 @@ function EquipmentDetail({ unit, of, add, patch, remove, team, me, onAddTeamMemb
                 </div>
               </div>
             )}
-            <div>
-              <div className="text-xs" style={{ fontFamily: MONO, color: C.faint }}>SPENT</div>
-              <div style={{ fontFamily: MONO, fontWeight: 800, fontSize: 18 }}>{money(spentYear)} <span style={{ fontSize: 12, fontWeight: 400, color: C.faint }}>this year · {money(spent)} all time</span></div>
-            </div>
           </div>
         </div>
       )}
@@ -13861,7 +13524,6 @@ function EquipmentDetail({ unit, of, add, patch, remove, team, me, onAddTeamMemb
             <div key={x.id} className="px-4 py-3" style={{ borderBottom: `1px solid ${C.kraft}` }}>
               <div className="flex items-baseline gap-3 flex-wrap">
                 <span className="sm:order-0" style={{ fontFamily: MONO, fontSize: 12, color: C.faint, minWidth: 92 }}>{eqDay(x.date)}</span>
-                {x.cost !== "" && x.cost != null && <span className="sm:order-2" style={{ fontFamily: MONO, fontWeight: 800 }}>{money(x.cost)}</span>}
                 <span className="flex-1 sm:hidden" />
                 <span className="basis-full sm:basis-0 sm:flex-1 min-w-0 sm:order-1" style={{ fontWeight: 700 }}>{x.what}</span>
                 <button onClick={() => setMode(x.id)} className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-sm sm:order-3" style={{ fontFamily: MONO, border: `1px solid ${C.kraftDark}` }}><Pencil size={12} /> Edit</button>
@@ -13957,7 +13619,9 @@ const driveText = (e) => [
   Number(e.hours) > 0 ? haulHours(e.hours) : "",
 ].filter(Boolean).join(" + ");
 
-function DrivingView({ entries, onChange, team, whoWorking, setWhoWorking, onAddTeamMember }) {
+// Dollar amounts only show where showMoney is on (GNWS Office's Pay page).
+// The shop floor logs miles and hours; money stays with the office (Dec 25).
+function DrivingView({ entries, onChange, team, whoWorking, setWhoWorking, onAddTeamMember, showMoney = false }) {
   const list = entries || [];
   const rates = driveRates(list);
   const [date, setDate] = useState(localDay(new Date()));
@@ -13980,7 +13644,7 @@ function DrivingView({ entries, onChange, team, whoWorking, setWhoWorking, onAdd
     };
     onChange([e, ...list]);
     setMiles(""); setHours(""); setNote("");
-    setFlash(`${driveText(e)} logged for ${e.person}: ${money(e.amount)}`);
+    setFlash(`${driveText(e)} logged for ${e.person}${showMoney ? `: ${money(e.amount)}` : ""}`);
     setTimeout(() => setFlash(""), 3000);
   };
 
@@ -14004,7 +13668,7 @@ function DrivingView({ entries, onChange, team, whoWorking, setWhoWorking, onAdd
     setPaying(null);
   };
   const remove = (e) => {
-    const what = e.kind === "paid" ? `payment of ${money(e.amount)} to ${e.person}` : `${driveText(e)} for ${e.person} (${money(e.amount)})`;
+    const what = e.kind === "paid" ? `payment of ${money(e.amount)} to ${e.person}` : `${driveText(e)} for ${e.person}${showMoney ? ` (${money(e.amount)})` : ""}`;
     if (!window.confirm(`Delete the ${what} from ${haulDay(e.date)}?`)) return;
     onChange(list.filter((x) => x.id !== e.id));
   };
@@ -14016,7 +13680,7 @@ function DrivingView({ entries, onChange, team, whoWorking, setWhoWorking, onAdd
   };
 
   const history = list
-    .filter((e) => e.kind === "trip" || e.kind === "paid")
+    .filter((e) => e.kind === "trip" || (showMoney && e.kind === "paid"))
     .filter((e) => who === "all" || e.person === who)
     .slice()
     .sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.at || "").localeCompare(a.at || ""));
@@ -14025,11 +13689,11 @@ function DrivingView({ entries, onChange, team, whoWorking, setWhoWorking, onAdd
   return (
     <div>
       <div className="rounded-sm p-4 mb-4" style={card}>
-        <div style={{ fontWeight: 800, fontSize: 15 }}>Log driving for work</div>
+        <div style={{ fontWeight: 800, fontSize: 15 }}>Log driving</div>
         <div className="text-xs mb-3" style={{ color: C.faint }}>
-          Your own vehicle, for a work errand or delivery. We pay you back {money(rates.mile)} a mile, and {money(rates.hour)} an hour for driving you weren't clocked in for.
+          Your own vehicle, for a work errand or delivery. Log the miles, plus any hours you drove while you weren't clocked in.{showMoney ? ` Paid back at ${money(rates.mile)} a mile and ${money(rates.hour)} an hour.` : ""}
         </div>
-        <Field label="Who drove" required>
+        <Field label="Driver" required>
           <WhoSelect team={team} current={whoWorking} onChange={setWhoWorking} onAddMember={onAddTeamMember} big />
         </Field>
         {!whoWorking ? (
@@ -14053,7 +13717,7 @@ function DrivingView({ entries, onChange, team, whoWorking, setWhoWorking, onAdd
             <div className="text-xs mt-1" style={{ color: C.faint }}>Leave hours blank if you were clocked in while driving. That time is already paid.</div>
             <div className="mt-3">
               <Btn kind="primary" big onClick={add} disabled={!(m > 0 || h > 0)}>
-                <Plus size={14} /> Log it{amountNow > 0 ? `: ${money(amountNow)}` : ""}
+                <Plus size={14} /> Log it{showMoney && amountNow > 0 ? `: ${money(amountNow)}` : ""}
               </Btn>
             </div>
             {flash && <div className="mt-2 text-sm flex items-center gap-1" style={{ color: C.moss, fontWeight: 700 }}><Check size={14} /> {flash}</div>}
@@ -14061,7 +13725,7 @@ function DrivingView({ entries, onChange, team, whoWorking, setWhoWorking, onAdd
         )}
       </div>
 
-      <div className="rounded-sm p-4 mb-4" style={card}>
+      {showMoney && <div className="rounded-sm p-4 mb-4" style={card}>
         <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 8 }}>What we owe for driving</div>
         {people.length === 0 && <div className="text-sm text-center py-3" style={{ color: C.faint }}>Nothing logged yet.</div>}
         <div className="space-y-2">
@@ -14114,7 +13778,7 @@ function DrivingView({ entries, onChange, team, whoWorking, setWhoWorking, onAdd
             </>
           )}
         </div>
-      </div>
+      </div>}
 
       <div className="rounded-sm p-4" style={card}>
         <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
@@ -14139,9 +13803,9 @@ function DrivingView({ entries, onChange, team, whoWorking, setWhoWorking, onAdd
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  <span style={{ fontFamily: MONO, fontWeight: 800, color: e.kind === "paid" ? C.moss : C.ink }}>
+                  {showMoney && <span style={{ fontFamily: MONO, fontWeight: 800, color: e.kind === "paid" ? C.moss : C.ink }}>
                     {e.kind === "paid" ? "−" : ""}{money(e.amount)}
-                  </span>
+                  </span>}
                   <button onClick={() => remove(e)} title="Delete" className="opacity-60 hover:opacity-100"><Trash2 size={14} /></button>
                 </div>
               </div>
@@ -14153,7 +13817,7 @@ function DrivingView({ entries, onChange, team, whoWorking, setWhoWorking, onAdd
   );
 }
 
-function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, onAddTeamMember }) {
+function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, onAddTeamMember, showMoney = false }) {
   const list = entries || [];
   const rates = { ...HAUL_DEFAULT_RATES, ...(list.find((e) => e.id === "rates") || {}) };
   const [personal, setPersonal] = useState(false);
@@ -14194,7 +13858,7 @@ function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, o
     onChange(list.map((e) => (e.id === running.id
       ? { ...e, endedAt: end.toISOString(), qty: Math.round(exact * 1000) / 1000, amount }
       : e)));
-    setFlash(`Rental stopped: ${haulHours(exact)}, ${money(amount)}`);
+    setFlash(`Rental stopped: ${haulHours(exact)}${showMoney ? `, ${money(amount)}` : ""}`);
     setTimeout(() => setFlash(""), 3500);
   };
   // For when nobody started the timer: type the hours in.
@@ -14215,7 +13879,7 @@ function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, o
     e.amount = Math.round((Number(e.qty) || 0) * (Number(e.rate) || 0) * 100) / 100;
     onChange([e, ...list]);
     setNote("");
-    setFlash(`${haulText(e)}${e.personal ? " (personal)" : ""}: ${money(e.amount)} logged`);
+    setFlash(`${haulText(e)}${e.personal ? " (personal)" : ""}${showMoney ? `: ${money(e.amount)}` : ""} logged`);
     setTimeout(() => setFlash(""), 2500);
   };
   const addMiles = () => {
@@ -14244,7 +13908,7 @@ function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, o
     setPaying(null);
   };
   const remove = (e) => {
-    if (!window.confirm(`Delete "${haulText(e)}" (${money(e.amount)}) from ${haulDay(e.date)}?`)) return;
+    if (!window.confirm(`Delete "${haulText(e)}"${showMoney ? ` (${money(e.amount)})` : ""} from ${haulDay(e.date)}?`)) return;
     onChange(list.filter((x) => x.id !== e.id));
   };
   const saveRates = () => {
@@ -14255,7 +13919,7 @@ function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, o
   };
 
   const history = list
-    .filter((e) => e.kind !== "rates")
+    .filter((e) => e.kind !== "rates" && (showMoney || e.kind !== "paid"))
     .filter((e) => filter === "all" || (filter === "personal" ? /^(personal|gnws):/.test(haulAccount(e)) : haulAccount(e) === filter))
     .slice()
     .sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.at || "").localeCompare(a.at || ""));
@@ -14266,7 +13930,7 @@ function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, o
   return (
     <div>
       <div className="rounded-sm p-4 mb-4" style={card}>
-        <Field label="Who's logging" required>
+        <Field label="Logging as" required>
           <WhoSelect team={team} current={whoWorking} onChange={setWhoWorking} onAddMember={onAddTeamMember} big />
         </Field>
         {!whoWorking ? (
@@ -14283,21 +13947,21 @@ function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, o
             </label>
             <div className={`grid gap-2 mt-3 ${personal ? "grid-cols-1" : "grid-cols-2"}`}>
               <button style={bigBtn(C.moss)} onClick={() => log({ kind: "dump", payee: "Ero", qty: 1, rate: rates.eroDump })}>
-                Ero's trailer dump<div style={{ fontWeight: 400, fontSize: 12 }}>+{money(rates.eroDump)}</div>
+                Ero's trailer dump{showMoney && <div style={{ fontWeight: 400, fontSize: 12 }}>+{money(rates.eroDump)}</div>}
               </button>
               {!personal && (
                 <button style={bigBtn(C.gold)} onClick={() => log({ kind: "dump", payee: "Buck", qty: 1, rate: rates.buckDump, personal: false })}>
-                  Dump at Buck's<div style={{ fontWeight: 400, fontSize: 12 }}>+{money(rates.buckDump)}</div>
+                  Dump at Buck's{showMoney && <div style={{ fontWeight: 400, fontSize: 12 }}>+{money(rates.buckDump)}</div>}
                 </button>
               )}
             </div>
             <div className="flex items-end gap-2 mt-2">
-              <Field label={`Miles in Ero's truck (${money(rates.mile)} a mile)`}>
+              <Field label={showMoney ? `Miles in Ero's truck (${money(rates.mile)} a mile)` : "Miles in Ero's truck"}>
                 <input type="number" min="0" inputMode="decimal" style={{ ...inputStyle, textAlign: "right", fontFamily: MONO }} value={miles}
                   placeholder="0" onChange={(e) => setMiles(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") addMiles(); }} />
               </Field>
               <Btn kind="primary" onClick={addMiles} disabled={!(Number(miles) > 0)}>
-                <Plus size={14} /> Add{Number(miles) > 0 ? ` ${money(Number(miles) * rates.mile)}` : ""}
+                <Plus size={14} /> Add{showMoney && Number(miles) > 0 ? ` ${money(Number(miles) * rates.mile)}` : ""}
               </Btn>
             </div>
             {flash && <div className="mt-2 text-sm flex items-center gap-1" style={{ color: C.moss, fontWeight: 700 }}><Check size={14} /> {flash}</div>}
@@ -14308,7 +13972,7 @@ function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, o
       <div className="rounded-sm p-4 mb-4" style={card}>
         <div style={{ fontWeight: 800, fontSize: 15 }}>Personal use of the Allison</div>
         <div className="text-xs mb-2" style={{ color: C.faint }}>
-          Took the company truck for your own errand? Log the round-trip miles. {money(rates.allison)} a mile goes on your own tab and you pay Good News back. Uses the date and note above.
+          Took the company truck for your own errand? Log the round-trip miles. They go on your own tab{showMoney ? ` at ${money(rates.allison)} a mile` : ""} and you pay Good News back. Uses the date and note above.
         </div>
         <div className="flex items-end gap-2">
           <Field label="Round-trip miles">
@@ -14316,7 +13980,7 @@ function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, o
               placeholder="0" onChange={(e) => setAllisonMiles(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") addAllison(); }} />
           </Field>
           <Btn kind="primary" onClick={addAllison} disabled={!whoWorking || !(Number(allisonMiles) > 0)}>
-            <Plus size={14} /> Add{Number(allisonMiles) > 0 ? ` ${money(Number(allisonMiles) * rates.allison)}` : ""}
+            <Plus size={14} /> Add{showMoney && Number(allisonMiles) > 0 ? ` ${money(Number(allisonMiles) * rates.allison)}` : ""}
           </Btn>
         </div>
         {!whoWorking && <div className="text-xs mt-1" style={{ color: C.faint }}>Pick your name above first.</div>}
@@ -14324,13 +13988,13 @@ function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, o
 
       <div className="rounded-sm p-4 mb-4" style={card}>
         <div style={{ fontWeight: 800, fontSize: 15 }}>Equipment rental from Buck</div>
-        <div className="text-xs mb-2" style={{ color: C.faint }}>{money(rates.buckRental)} an hour. Put what you're renting in the note above before you start.</div>
+        <div className="text-xs mb-2" style={{ color: C.faint }}>{showMoney ? `${money(rates.buckRental)} an hour. ` : ""}Put what you're renting in the note above before you start.</div>
         {running ? (
           <div className="text-center">
             <div style={{ fontFamily: MONO, fontSize: 12, letterSpacing: "0.08em", color: C.faint }}>RENTAL RUNNING</div>
             <div style={{ fontFamily: MONO, fontSize: 40, fontWeight: 800, lineHeight: 1.1, color: C.gold }}>{fmtDuration(runningHours * 3600)}</div>
             <div className="text-sm mb-3" style={{ color: C.faint }}>
-              {money(runningHours * (Number(running.rate) || 0))} so far · started {fmtClock(running.startedAt)} by {running.by}{running.note ? ` · ${running.note}` : ""}
+              {showMoney ? `${money(runningHours * (Number(running.rate) || 0))} so far · ` : ""}started {fmtClock(running.startedAt)} by {running.by}{running.note ? ` · ${running.note}` : ""}
             </div>
             <button style={{ ...bigBtn(C.redwood), width: "100%", fontSize: 17 }} onClick={stopRental}>STOP RENTAL</button>
           </div>
@@ -14345,7 +14009,7 @@ function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, o
                   placeholder="0" onChange={(e) => setRentHours(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") addRentalHours(); }} />
               </Field>
               <Btn kind="primary" onClick={addRentalHours} disabled={!whoWorking || !(Number(rentHours) > 0)}>
-                <Plus size={14} /> Add{Number(rentHours) > 0 ? ` ${money(Number(rentHours) * rates.buckRental)}` : ""}
+                <Plus size={14} /> Add{showMoney && Number(rentHours) > 0 ? ` ${money(Number(rentHours) * rates.buckRental)}` : ""}
               </Btn>
             </div>
             {!whoWorking && <div className="text-xs mt-1" style={{ color: C.faint }}>Pick your name above first.</div>}
@@ -14353,7 +14017,7 @@ function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, o
         )}
       </div>
 
-      <div className="rounded-sm p-4 mb-4" style={card}>
+      {showMoney && <div className="rounded-sm p-4 mb-4" style={card}>
         <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 8 }}>Running tabs</div>
         <div className="space-y-2">
           {accounts.map((a) => (
@@ -14405,7 +14069,7 @@ function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, o
             </>
           )}
         </div>
-      </div>
+      </div>}
 
       <div className="rounded-sm p-4" style={card}>
         <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
@@ -14435,7 +14099,7 @@ function TrucksDumpsView({ entries, onChange, team, whoWorking, setWhoWorking, o
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <span style={{ fontFamily: MONO, fontWeight: 700, color: e.kind === "paid" ? C.moss : C.ink }}>
-                    {e.kind === "rental" && e.startedAt && !e.endedAt ? "running" : `${e.kind === "paid" ? "−" : "+"}${money(e.amount)}`}
+                    {e.kind === "rental" && e.startedAt && !e.endedAt ? "running" : showMoney ? `${e.kind === "paid" ? "−" : "+"}${money(e.amount)}` : ""}
                   </span>
                   <button onClick={() => remove(e)} title="Delete this entry" className="opacity-40 hover:opacity-100"><Trash2 size={13} /></button>
                 </div>
@@ -15038,7 +14702,8 @@ export default function App() {
   // what's typed into the log form) already survived that in localStorage;
   // this makes the screen itself come back too, not just the data behind it.
   const [tab, _setTab] = useState(() => {
-    try { return localStorage.getItem("gnws-nav-tab") || "dashboard"; } catch { return "dashboard"; }
+    // Orders is the front page now (Ero, Dec 25).
+    try { return localStorage.getItem("gnws-nav-tab") || "orders"; } catch { return "orders"; }
   });
   const setTab = (next) => {
     _setTab(next);
@@ -15243,6 +14908,18 @@ export default function App() {
   const setDeviceUser = (name) => { writeDeviceUser(name); _setDeviceUser(name); };
   const deviceUserRef = useRef(deviceUser);
   deviceUserRef.current = deviceUser;
+  // Ero and Leo (managers) still see what's owed for driving and dumps; the
+  // crew sees miles and hours only (Dec 25).
+  const [isManager, setIsManager] = useState(false);
+  // The login says who's here; the device remembers it from the PIN screen,
+  // and the database confirms it in case it changed.
+  useEffect(() => {
+    sb.rpc("gnws_me").then(({ data }) => {
+      const n = data?.[0]?.name;
+      if (n && n !== readDeviceUser()) setDeviceUser(n);
+      setIsManager(!!data?.[0]?.is_admin);
+    });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // The list as of the last change, so two changes before the screen
   // redraws still each compare against the right "before".
   const workOrdersRef = useRef(workOrders);
@@ -15261,20 +14938,9 @@ export default function App() {
     if (wo) addWOHistory([makeHistoryEntry(wo, { field: "event", label }, deviceUserRef.current)]);
   };
 
-  // Customer updates waiting to be sent (see pendingCustomerUpdates).
-  const allCustomerUpdates = useMemo(() => pendingCustomerUpdates(workOrders, woHistory, STATUS_LABEL), [workOrders, woHistory]);
-  // Still to send: the badge and the dashboard. Sent or skipped ones
-  // only show on their own work order, where they can be resent.
-  const customerUpdates = useMemo(() => allCustomerUpdates.filter((u) => !u.handled), [allCustomerUpdates]);
-  const handleCustomerUpdate = (u, how, brandKey) => {
-    const as = `(as ${BRANDS[brandKey]?.label || BRANDS.ethica.label})`;
-    const label = how !== "sent" ? `Skipped the customer update: ${updWhat(u)}`
-      : u.handled?.how === "sent" ? `Resent the email to the customer: ${updWhat(u)} ${as}`
-      : `Opened an email to the customer: ${updWhat(u)} ${as}`;
-    addWOHistory([{ ...makeHistoryEntry(u.wo, { field: "customerUpdate", label }, deviceUserRef.current), update: u.kind, how }]);
-  };
-
-  const [whoWorking, setWhoWorking] = useState("");
+  // Who's working is whoever logged in on this device (Dec 25).
+  const whoWorking = deviceUser;
+  const setWhoWorking = () => {};
   const [activeWOId, setActiveWOId] = useState(null);
   const [activeProductId, setActiveProductId] = useState(null);
   const [jumpToUnitId, setJumpToUnitId] = useState(null);
@@ -16147,7 +15813,6 @@ export default function App() {
             wo={activeWO} customers={customers} products={products} goals={goals} onGoalsChange={setGoals} sortLog={sortLog}
             onCreateProduct={(np) => setProductsLogged([...products, np], { by: whoWorking })}
             history={woHistory} onLog={(label) => logWOEvent(activeWO.id, label)}
-            updates={allCustomerUpdates.filter((u) => u.wo.id === activeWO.id && u.handled?.how !== "skipped")} sender={deviceUser} onCustomerUpdate={handleCustomerUpdate}
             onScheduleMe={scheduleMe}
             onChange={updateWO} onDelete={() => deleteWO(activeWO.id)} onBack={() => setActiveWOId(null)}
             team={team} whoWorking={whoWorking} setWhoWorking={setWhoWorking} onAddTeamMember={addTeamMember}
@@ -16184,10 +15849,11 @@ export default function App() {
   );
 
   const tabs = [
-    { id: "dashboard", label: "Dashboard", short: "Home", icon: LayoutGrid },
+    // Orders first: it's the front page (Ero, Dec 25). The old dashboard
+    // sits at the end until a new one replaces it.
+    { id: "orders", label: "Orders", short: "Orders", icon: ClipboardList },
     { id: "week", label: "My Week", short: "Week", icon: ListChecks },
     { id: "work", label: "Runs & Work", short: "Work", icon: Scissors },
-    { id: "orders", label: "Orders", short: "Orders", icon: ClipboardList },
     { id: "inventory", label: "Inventory", short: "Stock", icon: Boxes },
     { id: "contacts", label: "Contacts", short: "People", icon: Users },
     { id: "schedule", label: "Schedule", short: "Sched", icon: CalendarDays },
@@ -16196,6 +15862,7 @@ export default function App() {
     { id: "sops", label: "SOPs", short: "SOPs", icon: BookOpen },
     { id: "reports", label: "Reports", short: "Rates", icon: Timer },
     { id: "prices", label: "Walk-in Prices", short: "Prices", icon: Tag },
+    { id: "dashboard", label: "Dashboard", short: "Home", icon: LayoutGrid },
   ];
 
   const [ordersSubTab, setOrdersSubTab] = useState("workorders");
@@ -16226,7 +15893,13 @@ export default function App() {
   const [tabOrderIds, setTabOrderIds] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem("gnws-tab-order") || "null");
-      return Array.isArray(saved) ? saved : tabs.map((t) => t.id);
+      if (!Array.isArray(saved)) return tabs.map((t) => t.id);
+      // Once per device: Orders moves to the front, Dashboard to the end (Dec 25).
+      if (localStorage.getItem("gnws-tab-order-dec25") !== "1") {
+        localStorage.setItem("gnws-tab-order-dec25", "1");
+        return ["orders", ...saved.filter((id) => id !== "orders" && id !== "dashboard"), "dashboard"];
+      }
+      return saved;
     } catch (e) { return tabs.map((t) => t.id); }
   });
   useEffect(() => {
@@ -16264,50 +15937,22 @@ export default function App() {
     );
   }
 
-  // Pick your name before anything else (Ero, Nov 16), so history, the
-  // schedule and My Week all know who's here. Remembered on this device;
-  // asks again if the name was taken off the crew list. Not a password,
-  // anyone can still pick any name, and the header picker switches later.
-  if (team.length && !team.includes(deviceUser)) {
-    return (
-      <div className="min-h-screen flex flex-col items-center justify-center px-6" style={{ background: C.ink, color: "#fff" }}>
-        <div style={{ fontWeight: 900, letterSpacing: "0.08em", fontSize: 16, marginBottom: 18 }}>GNWS OPS</div>
-        <div style={{ fontSize: 22, fontWeight: 800, marginBottom: 6 }}>Who are you?</div>
-        <div style={{ fontSize: 13, color: "rgba(255,255,255,0.6)", marginBottom: 20, textAlign: "center" }}>
-          Pick your name. This device will remember it.
-        </div>
-        <div className="grid grid-cols-2 gap-3 w-full" style={{ maxWidth: 360 }}>
-          {team.map((n) => (
-            <button
-              key={n} type="button" onClick={() => setDeviceUser(n)}
-              className="rounded-sm py-4"
-              style={{ background: C.paper, color: C.ink, fontWeight: 800, fontSize: 17, border: `2px solid ${C.gold}` }}
-            >
-              {n}
-            </button>
-          ))}
-        </div>
-      </div>
-    );
-  }
-
   return (
-    <div className="min-h-screen" style={{ background: C.paper, color: C.ink, fontFamily: "'Helvetica Neue', Helvetica, Arial, sans-serif" }}>
+    <div className="min-h-screen" style={{ background: C.paper, color: C.ink, fontFamily: MONO, fontVariantNumeric: "tabular-nums" }}>
       <ShipCascade />
       <NewVersionBar />
       <header style={{ background: C.ink, color: "#fff" }}>
         <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-2">
           {/* Our beaver under the name (Leo, Dec 17), in his holiday hat for now. The plain one is /logos/beaver.png. */}
           <div className="flex flex-col items-start gap-1.5 shrink-0">
-            <span style={{ fontWeight: 900, letterSpacing: "0.08em", fontSize: 16 }}>GNWS OPS</span>
+            <span style={{ ...H_DISPLAY, fontSize: 26, lineHeight: 1, color: "#fff3d6", textShadow: "0 0 10px rgba(255,184,77,.35)" }}>GNWS Ops</span>
             <img src="/logos/beaver-holiday.png" alt="Good News Wood Salvation beaver" style={{ height: 72, width: "auto" }} />
           </div>
           {/* Wraps and shrinks rather than running off the side: on a
               phone these controls are wider than the screen, and the
               overflow turned into a screen of white you could scroll into. */}
           <div className="flex flex-wrap items-center justify-end gap-2 relative min-w-0">
-            <CustomerUpdatesBadge count={customerUpdates.length} onClick={() => goTab("dashboard")} />
-            <DeviceUserPicker team={team} value={deviceUser} onChange={setDeviceUser} />
+            <span className="flex items-center gap-1" style={{ color: "rgba(255,255,255,0.75)", fontSize: 13, fontWeight: 700 }} title="Logged in. Log out in Settings."><Users size={14} />{deviceUser}</span>
             <SyncBar
               state={syncState} remoteAhead={remoteAhead} lastSyncedAt={lastSyncedAt}
               onSave={flushSaves} onSync={() => syncNow()}
@@ -16344,7 +15989,7 @@ export default function App() {
                   </button>
                   <span className="text-xs" style={{ color: C.kraftDark, fontFamily: MONO }}>{historyCounts.undo} / {historyCounts.redo}</span>
                 </div>
-                <div className="text-xs mb-1.5" style={{ color: C.kraftDark, fontFamily: MONO, letterSpacing: "0.08em" }}>WHO'S WORKING</div>
+                <div className="text-xs mb-1.5" style={{ color: C.kraftDark, fontFamily: MONO, letterSpacing: "0.08em" }}>LOGGED IN AS</div>
                 <WhoSelect team={team} current={whoWorking} onChange={setWhoWorking} onAddMember={addTeamMember} onDark />
                 <div className="mt-3 pt-3" style={{ borderTop: "1px solid #4a423a" }}>
                   <a
@@ -16373,7 +16018,7 @@ export default function App() {
                 onClick={() => { goTab(t.id); if (t.id === "orders" && ordersSubTab === "workorders") setActiveWOId(null); }}
                 className="flex items-center gap-1.5 px-4 py-2.5 text-sm font-bold whitespace-nowrap cursor-grab active:cursor-grabbing"
                 style={{
-                  fontFamily: MONO, letterSpacing: "0.05em",
+                  fontFamily: DISPLAY, fontWeight: 400, fontSize: 15, letterSpacing: "0.04em",
                   background: tab === t.id ? C.paper : "transparent",
                   color: tab === t.id ? C.ink : C.kraftDark,
                   borderRadius: "4px 4px 0 0",
@@ -16430,7 +16075,7 @@ export default function App() {
       <main className="max-w-6xl mx-auto px-4 py-5 pb-24 sm:pb-5">
         {tab === "dashboard" && (
           <Dashboard workOrders={workOrders} products={products} sortLog={sortLog} units={units}
-            customerUpdates={customerUpdates} customers={customers} sender={deviceUser} onCustomerUpdate={handleCustomerUpdate} onOpenWO={(id) => { setActiveWOId(id); goTab("orders"); setOrdersSubTab("workorders"); }} goTab={goTab} whoWorking={whoWorking} />
+            onOpenWO={(id) => { setActiveWOId(id); goTab("orders"); setOrdersSubTab("workorders"); }} goTab={goTab} whoWorking={whoWorking} />
         )}
 
         {tab === "orders" && !(ordersSubTab === "workorders" && activeWO) && (
@@ -16621,7 +16266,7 @@ export default function App() {
           />
         )}
         {tab === "time" && (
-          <TimeClockTab
+          <TimeClockTab isManager={isManager}
             shifts={shifts} onChange={setShifts} team={team}
             whoWorking={whoWorking} setWhoWorking={setWhoWorking}
             onAddTeamMember={addTeamMember} runGrouped={runGrouped}

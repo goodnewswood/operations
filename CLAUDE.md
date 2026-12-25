@@ -74,7 +74,10 @@ one database, so a change in either shows up in both.
   `displayUnit` is how they're shown. A sales order's `unitPrice` is per `displayUnit`.
 - Products with category `service` (like `INSTALL`) are sold, not stocked: they stay
   off counts, floor pickers and square-foot totals.
-- This app never shows money. Prices live in GNWS Office. One exception Ero asked for: the Walk-in Prices tab (`WalkInPricesTab`), retail per-board prices for the crew to quote walk-in customers.
+- This app never shows money. Prices live in GNWS Office. Exceptions: the Walk-in Prices tab (`WalkInPricesTab`), Shippo label prices when buying a label, and what's owed for driving and dumps, which only managers (Ero, Leo: `gnws_me().is_admin`) see (`showMoney`).
+- Who's doing something is always the logged-in person (`deviceUser`, from `gnws_me`). There's no name picker; `whoWorking` is the same name.
+- Fonts: body is Nunito (`MONO` const, kept for history), big headings and the app name use Luckiest Guy (`DISPLAY`, `H_DISPLAY`, `public/fonts`).
+- Customer update emails were removed Dec 25, 2026. Don't bring them back unless Ero asks.
 - Assume $20/hour for labor unless Ero says otherwise.
 
 ## Logins (Dec 25, 2026)

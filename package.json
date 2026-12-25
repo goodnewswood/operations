@@ -11,6 +11,7 @@
     "test": "node --test scripts/shopify-fulfill.test.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/nunito": "^6.0.0",
     "@supabase/supabase-js": "^2.111.0",
     "@tailwindcss/vite": "^4.3.3",
     "jspdf": "^4.2.1",
