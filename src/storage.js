@@ -1,8 +1,17 @@
 import { createClient } from '@supabase/supabase-js'
 
-const sb = createClient(
+// Sessions stay in localStorage so a phone or a shop computer stays signed
+// in, and a magic-link return can finish signing the person in from the URL.
+export const sb = createClient(
   import.meta.env.VITE_SUPABASE_URL,
-  import.meta.env.VITE_SUPABASE_ANON_KEY
+  import.meta.env.VITE_SUPABASE_ANON_KEY,
+  {
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: true,
+    },
+  }
 )
 
 // Reference photos live as files in the wo-photos bucket, not inside the
