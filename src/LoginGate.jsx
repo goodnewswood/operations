@@ -53,7 +53,6 @@ function Loader({ appName }) {
     <div className="gnws-loader">
       <Logo size={300} />
       <div className="gnws-app-name">{appName}</div>
-      <div className="gnws-loader-text">Loading…</div>
     </div>
   );
 }
