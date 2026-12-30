@@ -12,6 +12,7 @@ import { CustomerView } from "./CustomerPage.jsx";
 import { canHavePortal, customerView, newPortalToken, portalUrl } from "./customerPortal.js";
 import { CARRIERS, carrierLabel, trackingLink, truckLbs, deliveryLoad, lbsPerSFFor, standardBoardsPerUnit, isDropShip, isOneTimeCustomer, isBlindShip, shipToLines, shipToName, validToken, newDeliveryToken, deliveryUrl, deliveryView, etaMessage } from "./delivery.js";
 import { isShopifyWorkOrder, shopifyTrackingKey } from "./shopifySync.js";
+import { isSampleCreditStatusOpen } from "./sampleCredit.js";
 import {
   Plus, Trash2, ChevronLeft, ChevronUp, ChevronDown, Users, Package, LayoutGrid, Scissors,
   Boxes, MapPin, AlertTriangle, Check, Clock, CircleDot, User, Copy,
@@ -4958,6 +4959,54 @@ function ShopifySyncNote({ wo, onChange }) {
   );
 }
 
+// Sample buyers get a Shopify code for what they paid. Shown here so
+// nobody has to dig through Shopify admin to find it.
+function SampleCreditNote({ credit }) {
+  const [copied, setCopied] = useState("");
+  if (!credit) return null;
+  const copy = async (label, text) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(label);
+      setTimeout(() => setCopied(""), 1500);
+    } catch { /* clipboard can be blocked; the text is still on screen */ }
+  };
+  const open = isSampleCreditStatusOpen(credit.status);
+  let text = credit.message || "Sample credit.";
+  let color = C.faint;
+  if (open) {
+    text = `Sample credit ${credit.amount ? `$${credit.amount}` : ""} · code ${credit.code}`.replace("  ", " ");
+    color = C.moss;
+  } else if (credit.status === "used") {
+    text = `Sample credit ${credit.code} was used${credit.usedOnOrder ? ` on Shopify #${credit.usedOnOrder}` : ""}.`;
+    color = C.faint;
+  } else if (credit.status === "needs_scopes" || credit.status === "not_connected" || credit.status === "error") {
+    text = credit.message || "Sample credit isn't ready yet.";
+    color = C.warn;
+  } else if (credit.status === "revoked") {
+    text = credit.message || "Sample credit was turned off.";
+  }
+  return (
+    <div className="rounded-sm p-4 mb-4" style={{ background: C.panel, border: `1px solid ${C.kraftDark}` }}>
+      <div style={{ fontWeight: 800, marginBottom: 6 }}>Sample credit</div>
+      <div style={{ fontSize: 13, color }}>{text}</div>
+      {credit.email && <div className="mt-1" style={{ fontSize: 12, color: C.faint }}>{credit.email}</div>}
+      {open && credit.code && (
+        <div className="mt-2 flex flex-wrap gap-2">
+          <Btn onClick={() => copy("code", credit.code)}>{copied === "code" ? "Copied code" : "Copy code"}</Btn>
+          {credit.applyUrl && <Btn onClick={() => copy("link", credit.applyUrl)}>{copied === "link" ? "Copied link" : "Copy auto-apply link"}</Btn>}
+        </div>
+      )}
+      {open && credit.applyUrl && (
+        <div className="mt-2" style={{ fontSize: 11, fontFamily: MONO, color: C.faint, wordBreak: "break-all" }}>{credit.applyUrl}</div>
+      )}
+      {credit.expiresAt && open && (
+        <div className="mt-1" style={{ fontSize: 11, color: C.faint }}>Expires {new Date(credit.expiresAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}</div>
+      )}
+    </div>
+  );
+}
+
 /* ---------------- Unit tracker ----------------
    On big orders sold by the unit (J.B. Walls' 18 units of 185, say) the crew
    taps "+ Unit built" as each unit gets finished, and a little truck fills
@@ -5455,6 +5504,8 @@ function WorkOrderDetail({ me, onCreateProduct, wo, customers, products, goals, 
 
       {/* Right under the header, so progress is the first thing you see. */}
       <UnitTracker wo={wo} products={products} me={me || whoWorking} onChange={update} />
+
+      {wo.sampleCredit && <SampleCreditNote credit={wo.sampleCredit} />}
 
       <div className="rounded-sm p-4 mb-4" style={{ background: C.panel, border: `1px solid ${C.kraftDark}` }}>
         <div className="flex flex-wrap gap-3">

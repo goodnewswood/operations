@@ -8,7 +8,7 @@
     "build": "vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "test": "node --test scripts/shopify-fulfill.test.mjs"
+    "test": "node --test scripts/shopify-fulfill.test.mjs scripts/sample-credit.test.mjs"
   },
   "dependencies": {
     "@fontsource-variable/nunito": "^6.0.0",
