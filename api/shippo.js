@@ -3,6 +3,8 @@
 // tracking. The Shippo key stays here in SHIPPO_API_KEY and never reaches
 // the browser.
 
+import { MILL } from "../src/millAddress.js";
+
 // Only calls made from inside the app itself get through: the browser
 // stamps every request with the page it came from, and it has to be this
 // same site. Ero dropped the access code so nobody has to type one. This
@@ -14,17 +16,15 @@ function fromTheApp(req) {
   try { return hosts.includes(new URL(origin).host); } catch { return false; }
 }
 
-// Where labels ship from. The shop is out at Celestial Valley, but boxes
-// get dropped at the UPS Store in town and returns come to Hwy 49, and
-// every one of those ZIPs is the same rate zone anyway. Same sender Ero
-// already uses in Shippo.
+// Labels ship from the mill. Ero decided this: everything goes out from
+// Celestial Valley. Name, company, phone, and email stay as they were.
 const FROM = {
   name: "Ero Gorski",
   company: "Ethica Wood",
-  street1: "27091 State Highway 49",
-  city: "Nevada City",
-  state: "CA",
-  zip: "95959",
+  street1: MILL.street,
+  city: MILL.city,
+  state: MILL.state,
+  zip: MILL.zip,
   country: "US",
   phone: "6304843242",
   email: "ethicawood@gmail.com",

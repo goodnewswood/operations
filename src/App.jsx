@@ -13,6 +13,7 @@ import { canHavePortal, customerView, newPortalToken, portalUrl } from "./custom
 import { CARRIERS, carrierLabel, trackingLink, truckLbs, deliveryLoad, lbsPerSFFor, standardBoardsPerUnit, isDropShip, isOneTimeCustomer, isBlindShip, shipToLines, shipToName, validToken, newDeliveryToken, deliveryUrl, deliveryView, etaMessage } from "./delivery.js";
 import { isShopifyWorkOrder, shopifyTrackingKey } from "./shopifySync.js";
 import { isSampleCreditStatusOpen } from "./sampleCredit.js";
+import { MILL, millCityLine, millOneLine } from "./millAddress.js";
 import {
   Plus, Trash2, ChevronLeft, ChevronUp, ChevronDown, Users, Package, LayoutGrid, Scissors,
   Boxes, MapPin, AlertTriangle, Check, Clock, CircleDot, User, Copy,
@@ -4691,7 +4692,7 @@ function ShippingPanel({ wo, customer, products, onChange }) {
     ...parcels.map((p) => `- ${Math.max(1, Number(p.count) || 1)} at ${p.length} x ${p.width} x ${p.height} in, ${p.weight} lbs each`),
     `Total ${Math.round(parcels.reduce((a, p) => a + Math.max(1, Number(p.count) || 1) * (Number(p.weight) || 0), 0))} lbs`,
     "",
-    "Ships from: Ethica Wood, 27091 State Highway 49, Nevada City, CA 95959",
+    `Ships from: Ethica Wood, ${millOneLine}`,
     "",
     "Please send the shipping labels for this order.",
   ].join("\n");
@@ -7848,8 +7849,8 @@ function brandFor(key) { return BRANDS[key] || BRANDS[DEFAULT_BRAND]; }
 
 const SHIPPER = {
   name: "Good News Wood Salvation",
-  address: "15775 Celestial Valley Road",
-  cityStateZip: "North San Juan, CA 95960",
+  address: MILL.street,
+  cityStateZip: millCityLine,
 };
 
 // Default boxes. A product says which box it packs into (boxProductId, a
