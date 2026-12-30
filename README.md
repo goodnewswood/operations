@@ -40,8 +40,8 @@ The token from the grant lasts about 24 hours. The server caches it and asks for
 
 ### Check it
 
-`GET /api/shopify-fulfill` should return `tokenConfigured: true` and `tokenMode` of `client_credentials` or `static_token`. It never returns the token or secret.
+`GET /api/shopify-fulfill` should return `tokenConfigured: true` and `tokenMode` of `client_credentials` or `static_token`. `GET /api/shopify-fulfill?check=1` also mints a token and reads the shop name. Neither response returns the token or secret.
 
-After that, add a tracking number on a Shopify work order. The Shipping panel should say Shopify has the tracking. If a send failed, open Ops or tap **Try Shopify again**.
+After that, add a tracking number on a Shopify work order. The Shipping panel should say Shopify has the tracking. If a send failed, tap **Try Shopify again**. Opening Ops does not retry old failed sends on its own.
 
 `POST /api/shopify-fulfill` with `{ "retryFailed": true }` retries every Shopify order whose last send failed. Calls have to come from the Ops app, same as the other shipping routes.

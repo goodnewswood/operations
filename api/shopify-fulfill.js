@@ -8,11 +8,12 @@
 
    POST { retryFailed: true } tries every Shopify order whose last send
    failed. GET is a health check: whether credentials are set, and which
-   mode is in use. It never returns a token or secret.
+   mode is in use. GET ?check=1 also mints a token and reads the shop
+   name. It never returns a token or secret.
 
    Like /api/shippo, only calls from the app's own pages get through. */
 
-import { runShopifyFulfill, retryFailedShopifySyncs, shopifyPublicStatus } from "../scripts/shopify-fulfill.mjs";
+import { runShopifyFulfill, retryFailedShopifySyncs, shopifyPublicStatus, probeShopifyConnection } from "../scripts/shopify-fulfill.mjs";
 
 function fromTheApp(req) {
   const origin = req.headers.origin || req.headers.referer || "";
@@ -22,9 +23,11 @@ function fromTheApp(req) {
 
 export default async function handler(req, res) {
   if (req.method === "GET") {
+    const check = String(req.query?.check || new URL(req.url || "", "http://localhost").searchParams.get("check") || "") === "1";
+    const body = check ? await probeShopifyConnection() : shopifyPublicStatus();
     return res.json({
       route: "shopify fulfillment sync",
-      ...shopifyPublicStatus(),
+      ...body,
     });
   }
   if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
