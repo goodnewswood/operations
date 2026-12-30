@@ -40,10 +40,14 @@ one database, so a change in either shows up in both.
     `SHOPIFY_WEBHOOK_SECRET`, entered through `enterOrder()`. `GET` is a health check.
   - `POST /api/shopify-fulfill`: after a Shopify work order gets a tracking number
     or is marked shipped, fulfills the matching Shopify order and emails the
-    customer. Needs `SHOPIFY_ADMIN_ACCESS_TOKEN` (and optionally
-    `SHOPIFY_SHOP_DOMAIN`). Missing keys or a Shopify error never block the Ops
-    save; the work order keeps a `shopifySync` status the Shipping panel shows.
-    `GET` is a health check.
+    customer. Gets an Admin API token with the client credentials grant from
+    `SHOPIFY_CLIENT_ID` and `SHOPIFY_CLIENT_SECRET`. `SHOPIFY_ADMIN_ACCESS_TOKEN`
+    still works as a fallback if it is set. Shop domain: `SHOPIFY_SHOP_DOMAIN`,
+    `SHOPIFY_STORE_DOMAIN`, or `SHOPIFY_SHOP` (defaults to `4ae6f2-2.myshopify.com`).
+    Missing keys or a Shopify error never block the Ops save; the work order keeps
+    a `shopifySync` status the Shipping panel shows. Failed sends can be retried
+    with `POST { retryFailed: true }`, the Shipping panel button, or by opening Ops.
+    `GET` is a health check (`tokenConfigured`, `tokenMode`).
 
 ## Working on it
 

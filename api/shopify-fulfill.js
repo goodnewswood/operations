@@ -6,9 +6,13 @@
    Saving in Ops never waits on this. Missing Shopify keys or a Shopify
    error come back as a status on the work order, not as a failed save.
 
+   POST { retryFailed: true } tries every Shopify order whose last send
+   failed. GET is a health check: whether credentials are set, and which
+   mode is in use. It never returns a token or secret.
+
    Like /api/shippo, only calls from the app's own pages get through. */
 
-import { runShopifyFulfill, shopifyConfig } from "../scripts/shopify-fulfill.mjs";
+import { runShopifyFulfill, retryFailedShopifySyncs, shopifyPublicStatus } from "../scripts/shopify-fulfill.mjs";
 
 function fromTheApp(req) {
   const origin = req.headers.origin || req.headers.referer || "";
@@ -18,11 +22,9 @@ function fromTheApp(req) {
 
 export default async function handler(req, res) {
   if (req.method === "GET") {
-    const cfg = shopifyConfig();
     return res.json({
       route: "shopify fulfillment sync",
-      tokenConfigured: !!cfg.token,
-      shop: cfg.shop,
+      ...shopifyPublicStatus(),
     });
   }
   if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
@@ -30,7 +32,18 @@ export default async function handler(req, res) {
     return res.status(403).json({ error: "Only the GNWS Ops app can use this", code: "not_from_app" });
   }
 
-  const { workOrderId, workOrder, force } = req.body || {};
+  const { workOrderId, workOrder, force, retryFailed } = req.body || {};
+  if (retryFailed) {
+    try {
+      const result = await retryFailedShopifySyncs();
+      console.log(`[shopify-fulfill] retryFailed: ${result.retried} order(s)${result.skipped ? " (Shopify isn't connected)" : ""}`);
+      return res.json(result);
+    } catch (e) {
+      console.error(`[shopify-fulfill] retryFailed: ${e.message}`);
+      return res.json({ ok: false, retried: 0, results: [], error: e.message || "Shopify retry failed." });
+    }
+  }
+
   if (!workOrderId && !workOrder?.id) {
     return res.status(400).json({ error: "Need a work order id" });
   }
