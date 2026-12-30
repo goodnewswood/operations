@@ -46,8 +46,9 @@ one database, so a change in either shows up in both.
     `SHOPIFY_STORE_DOMAIN`, or `SHOPIFY_SHOP` (defaults to `4ae6f2-2.myshopify.com`).
     Missing keys or a Shopify error never block the Ops save; the work order keeps
     a `shopifySync` status the Shipping panel shows. Failed sends can be retried
-    with `POST { retryFailed: true }`, the Shipping panel button, or by opening Ops.
-    `GET` is a health check (`tokenConfigured`, `tokenMode`).
+    with `POST { retryFailed: true }` or the Shipping panel button.
+    `GET` is a health check (`tokenConfigured`, `tokenMode`). `GET ?check=1`
+    mints a token and reads the shop name, without returning secrets.
 
 ## Working on it
 

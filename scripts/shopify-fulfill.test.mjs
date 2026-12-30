@@ -7,7 +7,7 @@ import {
 import {
   findShopifyOrder, fulfillShopifyOrder, syncWorkOrderToShopify, shopifyConfig,
   getShopifyAccessToken, clearShopifyTokenCache, shopifyShopDomain, needsShopifyRetry,
-  shopifyPublicStatus,
+  shopifyPublicStatus, probeShopifyConnection,
 } from "./shopify-fulfill.mjs";
 
 describe("tracking number and carrier parsing", () => {
@@ -353,6 +353,30 @@ describe("Shopify shop domain and client credentials token", () => {
     });
     assert.equal(result.shopifySync.status, "synced");
     assert.equal(calls[0].includes("/admin/oauth/access_token"), true);
+    clearShopifyTokenCache();
+  });
+
+  it("probes the shop name with a minted token and never returns secrets", async () => {
+    clearShopifyTokenCache();
+    const fetchImpl = async (url, opts = {}) => {
+      if (String(url).includes("/admin/oauth/access_token")) {
+        return jsonResponse({ access_token: "live-tok", expires_in: 86399 });
+      }
+      const body = opts.body ? JSON.parse(opts.body) : {};
+      if (String(body.query || "").includes("shop {")) {
+        assert.equal(opts.headers["X-Shopify-Access-Token"], "live-tok");
+        return jsonResponse({ data: { shop: { name: "Ethica Wood", myshopifyDomain: "4ae6f2-2.myshopify.com" } } });
+      }
+      throw new Error(`unexpected Shopify call ${url}`);
+    };
+    const result = await probeShopifyConnection({
+      env: { SHOPIFY_CLIENT_ID: "id", SHOPIFY_CLIENT_SECRET: "super-secret", SHOPIFY_SHOP: "4ae6f2-2" },
+      fetchImpl,
+    });
+    assert.equal(result.tokenMintOk, true);
+    assert.equal(result.shopName, "Ethica Wood");
+    assert.equal(JSON.stringify(result).includes("super-secret"), false);
+    assert.equal(JSON.stringify(result).includes("live-tok"), false);
     clearShopifyTokenCache();
   });
 });

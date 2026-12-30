@@ -57,6 +57,31 @@ export function shopifyPublicStatus(env = process.env) {
   return { tokenConfigured: !!cfg.ready, tokenMode: cfg.mode, shop: cfg.shop };
 }
 
+// Read-only connection check: mint a token and ask Shopify for the shop
+// name. Never returns the token or secret.
+export async function probeShopifyConnection({ env = process.env, fetchImpl = fetch } = {}) {
+  const status = shopifyPublicStatus(env);
+  if (!status.tokenConfigured) {
+    return { ...status, tokenMintOk: false, tokenMintError: "Shopify credentials are not set." };
+  }
+  try {
+    const { token, shop, mode } = await getShopifyAccessToken({ env, fetchImpl });
+    const data = await shopifyGraphql({
+      shop, token, fetchImpl,
+      query: "{ shop { name myshopifyDomain } }",
+    });
+    return {
+      ...status,
+      tokenMode: mode,
+      tokenMintOk: true,
+      shopName: data?.shop?.name || "",
+      myshopifyDomain: data?.shop?.myshopifyDomain || shop,
+    };
+  } catch (e) {
+    return { ...status, tokenMintOk: false, tokenMintError: e.message || "Shopify token check failed." };
+  }
+}
+
 function tokenErrorMessage(status, data) {
   const detail = data?.error_description || data?.error || data?.errors || "";
   const text = typeof detail === "string" ? detail : "";
@@ -459,9 +484,9 @@ export async function runShopifyFulfill({ workOrderId, workOrder, force = false,
 }
 
 // Failed sends stay on the work order as shopifySync.status "error".
-// Opening Ops, or POST { retryFailed: true }, tries those again. Orders
-// that never attempted a sync are left alone so old shipped jobs aren't
-// fulfilled (and customers emailed) by surprise.
+// POST { retryFailed: true } or the Shipping panel button tries those
+// again. Orders that never attempted a sync are left alone so old
+// shipped jobs aren't fulfilled (and customers emailed) by surprise.
 export function needsShopifyRetry(wo) {
   if (!isShopifyWorkOrder(wo) || wo?.cancelledAt) return false;
   if (!shopifyTrackingKey(wo) || shopifyAlreadySynced(wo)) return false;
