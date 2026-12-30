@@ -15233,6 +15233,28 @@ export default function App() {
     }
   };
 
+  // Failed Shopify sends stay marked error on the work order. When Ops
+  // opens, try those again so a missing token or a Shopify blip doesn't
+  // sit until someone taps Try Shopify again. Orders that never attempted
+  // a send are left alone.
+  const shopifyRetryOnLoadRef = useRef(false);
+  useEffect(() => {
+    if (!loaded || shopifyRetryOnLoadRef.current) return;
+    shopifyRetryOnLoadRef.current = true;
+    (async () => {
+      try {
+        const health = await fetch("/api/shopify-fulfill").then((r) => r.json()).catch(() => ({}));
+        if (!health.tokenConfigured) return;
+        const d = await gnwsApi("/api/shopify-fulfill", { retryFailed: true });
+        if (!Array.isArray(d.results) || !d.results.length) return;
+        setWorkOrders((cur) => cur.map((w) => {
+          const hit = d.results.find((r) => r.workOrderId === w.id);
+          return hit?.shopifySync ? { ...w, shopifySync: hit.shopifySync, ...(hit.shopifyOrderId ? { shopifyOrderId: hit.shopifyOrderId } : {}) } : w;
+        }));
+      } catch { /* the Shipping panel still shows the last status */ }
+    })();
+  }, [loaded, setWorkOrders]);
+
   // `base` is the version the value being written was derived from. It must
   // be passed in rather than read at write time: a save queued before a
   // sync would otherwise merge against the *post*-sync baseline, and every

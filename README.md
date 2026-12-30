@@ -1,16 +1,47 @@
-# React + Vite
+# GNWS Ops
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+Shop-floor app for Good News Wood Salvation. Work orders, sorting, inventory, shipping.
 
-Currently, two official plugins are available:
+Production: https://gnws.vercel.app
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Local
 
-## React Compiler
+```
+npm install
+npm run dev
+```
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+Needs a `.env` (never committed) with `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`.
 
-## Expanding the Oxlint configuration
+```
+npm test
+npm run build
+```
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+## Shopify fulfillment sync
+
+When a Shopify work order gets a tracking number, or is marked shipped with tracking already on it, Ops fulfills the matching Shopify order and asks Shopify to email the customer. Saving in Ops never waits on Shopify. The Shipping panel shows whether the tracking landed.
+
+Shopify retired static custom-app tokens. The sync now asks Shopify for a token with the client credentials grant, using the Dev Dashboard app **GNWS Ops Fulfillment Sync** installed on `4ae6f2-2.myshopify.com`.
+
+### Vercel environment variables
+
+Set these on the Ops Vercel project (`operations`, team `gnws`):
+
+| Variable | Required | Notes |
+| --- | --- | --- |
+| `SHOPIFY_CLIENT_ID` | yes, unless a fallback token is set | Client ID from the Dev Dashboard app Settings |
+| `SHOPIFY_CLIENT_SECRET` | yes, unless a fallback token is set | Client secret from the same place. Never commit it. |
+| `SHOPIFY_SHOP_DOMAIN` | no | Defaults to `4ae6f2-2.myshopify.com`. `SHOPIFY_STORE_DOMAIN` or `SHOPIFY_SHOP` also work. `SHOPIFY_SHOP` may be the subdomain alone (`4ae6f2-2`). |
+| `SHOPIFY_ADMIN_ACCESS_TOKEN` | no | Fallback static Admin API token if one still exists. `SHOPIFY_ACCESS_TOKEN` and `SHOPIFY_ADMIN_TOKEN` are accepted too. |
+| `SHOPIFY_WEBHOOK_SECRET` | for incoming orders | Already used by `/api/shopify-order`. Not enough on its own to fulfill. |
+
+The token from the grant lasts about 24 hours. The server caches it and asks for a new one before it expires.
+
+### Check it
+
+`GET /api/shopify-fulfill` should return `tokenConfigured: true` and `tokenMode` of `client_credentials` or `static_token`. It never returns the token or secret.
+
+After that, add a tracking number on a Shopify work order. The Shipping panel should say Shopify has the tracking. If a send failed, open Ops or tap **Try Shopify again**.
+
+`POST /api/shopify-fulfill` with `{ "retryFailed": true }` retries every Shopify order whose last send failed. Calls have to come from the Ops app, same as the other shipping routes.

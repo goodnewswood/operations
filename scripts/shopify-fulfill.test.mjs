@@ -6,6 +6,8 @@ import {
 } from "../src/shopifySync.js";
 import {
   findShopifyOrder, fulfillShopifyOrder, syncWorkOrderToShopify, shopifyConfig,
+  getShopifyAccessToken, clearShopifyTokenCache, shopifyShopDomain, needsShopifyRetry,
+  shopifyPublicStatus,
 } from "./shopify-fulfill.mjs";
 
 describe("tracking number and carrier parsing", () => {
@@ -193,6 +195,7 @@ describe("syncWorkOrderToShopify", () => {
   it("returns a clear error when the Shopify token is missing, without throwing", async () => {
     const result = await syncWorkOrderToShopify(wo, { env: {}, fetchImpl: async () => { throw new Error("should not call"); } });
     assert.equal(result.shopifySync.status, "error");
+    assert.match(result.shopifySync.message, /SHOPIFY_CLIENT_ID/);
     assert.match(result.shopifySync.message, /SHOPIFY_ADMIN_ACCESS_TOKEN/);
   });
 
@@ -232,6 +235,137 @@ describe("syncWorkOrderToShopify", () => {
 
   it("reads the token from SHOPIFY_ADMIN_ACCESS_TOKEN", () => {
     assert.equal(shopifyConfig({ SHOPIFY_ADMIN_ACCESS_TOKEN: "abc" }).ready, true);
+    assert.equal(shopifyConfig({ SHOPIFY_ADMIN_ACCESS_TOKEN: "abc" }).mode, "static_token");
     assert.equal(shopifyConfig({}).ready, false);
+    assert.equal(shopifyConfig({}).mode, "none");
+  });
+
+  it("treats client credentials as configured, and prefers them over a static token", () => {
+    const cfg = shopifyConfig({
+      SHOPIFY_CLIENT_ID: "id",
+      SHOPIFY_CLIENT_SECRET: "secret",
+      SHOPIFY_ADMIN_ACCESS_TOKEN: "legacy",
+    });
+    assert.equal(cfg.ready, true);
+    assert.equal(cfg.mode, "client_credentials");
+    assert.equal(cfg.token, "");
+  });
+
+  it("reports public status without secret values", () => {
+    const status = shopifyPublicStatus({
+      SHOPIFY_CLIENT_ID: "id",
+      SHOPIFY_CLIENT_SECRET: "super-secret",
+    });
+    assert.deepEqual(status, {
+      tokenConfigured: true,
+      tokenMode: "client_credentials",
+      shop: "4ae6f2-2.myshopify.com",
+    });
+    assert.equal(JSON.stringify(status).includes("super-secret"), false);
+    assert.equal(JSON.stringify(status).includes("id"), false);
+  });
+});
+
+describe("Shopify shop domain and client credentials token", () => {
+  it("defaults the shop and accepts SHOPIFY_SHOP as a subdomain or full domain", () => {
+    assert.equal(shopifyShopDomain({}), "4ae6f2-2.myshopify.com");
+    assert.equal(shopifyShopDomain({ SHOPIFY_SHOP: "4ae6f2-2" }), "4ae6f2-2.myshopify.com");
+    assert.equal(shopifyShopDomain({ SHOPIFY_SHOP_DOMAIN: "https://example.myshopify.com/" }), "example.myshopify.com");
+  });
+
+  it("exchanges client credentials for a token and caches it until near expiry", async () => {
+    clearShopifyTokenCache();
+    let calls = 0;
+    let clock = 1_000_000;
+    const fetchImpl = async (url, opts = {}) => {
+      calls += 1;
+      assert.match(String(url), /\/admin\/oauth\/access_token$/);
+      assert.equal(opts.headers["Content-Type"], "application/x-www-form-urlencoded");
+      const body = new URLSearchParams(opts.body);
+      assert.equal(body.get("grant_type"), "client_credentials");
+      assert.equal(body.get("client_id"), "id");
+      assert.equal(body.get("client_secret"), "secret");
+      return jsonResponse({ access_token: "tok-1", expires_in: 86399 });
+    };
+    const env = { SHOPIFY_CLIENT_ID: "id", SHOPIFY_CLIENT_SECRET: "secret", SHOPIFY_SHOP: "4ae6f2-2" };
+    const first = await getShopifyAccessToken({ env, fetchImpl, now: () => clock });
+    const second = await getShopifyAccessToken({ env, fetchImpl, now: () => clock });
+    assert.equal(first.token, "tok-1");
+    assert.equal(second.token, "tok-1");
+    assert.equal(first.mode, "client_credentials");
+    assert.equal(calls, 1);
+
+    clock += (86399 * 1000) - 30_000;
+    const third = await getShopifyAccessToken({
+      env,
+      fetchImpl: async () => {
+        calls += 1;
+        return jsonResponse({ access_token: "tok-2", expires_in: 86399 });
+      },
+      now: () => clock,
+    });
+    assert.equal(third.token, "tok-2");
+    assert.equal(calls, 2);
+    clearShopifyTokenCache();
+  });
+
+  it("uses the static token fallback without calling the token endpoint", async () => {
+    clearShopifyTokenCache();
+    const got = await getShopifyAccessToken({
+      env: { SHOPIFY_ADMIN_ACCESS_TOKEN: "legacy-token" },
+      fetchImpl: async () => { throw new Error("should not call"); },
+    });
+    assert.equal(got.token, "legacy-token");
+    assert.equal(got.mode, "static_token");
+  });
+
+  it("fulfills with a client-credentials token", async () => {
+    clearShopifyTokenCache();
+    const calls = [];
+    const fetchImpl = async (url, opts = {}) => {
+      calls.push(String(url));
+      if (String(url).includes("/admin/oauth/access_token")) {
+        return jsonResponse({ access_token: "live-tok", expires_in: 86399 });
+      }
+      const body = opts.body ? JSON.parse(opts.body) : {};
+      if (body.query?.includes("orders(")) return jsonResponse({ data: { orders: { nodes: [openOrder] } } });
+      if (body.query?.includes("fulfillmentCreate")) {
+        assert.equal(opts.headers["X-Shopify-Access-Token"], "live-tok");
+        return jsonResponse({
+          data: {
+            fulfillmentCreate: {
+              fulfillment: { id: "gid://shopify/Fulfillment/9", status: "SUCCESS" },
+              userErrors: [],
+            },
+          },
+        });
+      }
+      throw new Error(`unexpected Shopify call ${url}`);
+    };
+    const result = await syncWorkOrderToShopify({
+      id: "wo1",
+      sourceRef: "shopify:71060",
+      customerPO: "Shopify #71060",
+      shipments: [{ carrier: "ups", trackingNumber: "1Z2K018Y0303403352" }],
+    }, {
+      env: { SHOPIFY_CLIENT_ID: "id", SHOPIFY_CLIENT_SECRET: "secret", SHOPIFY_SHOP_DOMAIN: "example.myshopify.com" },
+      fetchImpl,
+    });
+    assert.equal(result.shopifySync.status, "synced");
+    assert.equal(calls[0].includes("/admin/oauth/access_token"), true);
+    clearShopifyTokenCache();
+  });
+});
+
+describe("failed Shopify sync retry", () => {
+  it("retries only Shopify orders whose last send failed", () => {
+    const base = {
+      sourceRef: "shopify:71060",
+      shipments: [{ trackingNumber: "1Z2K018Y0303403352" }],
+    };
+    assert.equal(needsShopifyRetry({ ...base, shopifySync: { status: "error", tracking: "1Z2K018Y0303403352" } }), true);
+    assert.equal(needsShopifyRetry({ ...base, shopifySync: { status: "synced", tracking: "1Z2K018Y0303403352" } }), false);
+    assert.equal(needsShopifyRetry({ ...base }), false);
+    assert.equal(needsShopifyRetry({ sourceRef: "etsy:1", shipments: [{ trackingNumber: "1Z" }], shopifySync: { status: "error" } }), false);
   });
 });

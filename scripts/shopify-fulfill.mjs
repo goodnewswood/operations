@@ -13,12 +13,92 @@ export const SHOPIFY_API_VERSION = "2026-01";
 export const DEFAULT_SHOP_DOMAIN = "4ae6f2-2.myshopify.com";
 
 const WO_KEY = "gnws-shared-workorders-v1";
+const TOKEN_REFRESH_MS = 60_000;
+
+// In-memory only: Vercel may start a fresh instance, which just asks
+// Shopify for a new token. Never write the token to logs or responses.
+let tokenCache = null; // { shop, token, expiresAt }
+let tokenRequest = null;
+
+export function clearShopifyTokenCache() {
+  tokenCache = null;
+  tokenRequest = null;
+}
+
+export function shopifyShopDomain(env = process.env) {
+  let shop = String(env.SHOPIFY_SHOP_DOMAIN || env.SHOPIFY_STORE_DOMAIN || env.SHOPIFY_SHOP || DEFAULT_SHOP_DOMAIN).trim()
+    .replace(/^https?:\/\//, "").replace(/\/$/, "");
+  if (shop && !shop.includes(".")) shop = `${shop}.myshopify.com`;
+  return shop;
+}
 
 export function shopifyConfig(env = process.env) {
-  const token = String(env.SHOPIFY_ADMIN_ACCESS_TOKEN || env.SHOPIFY_ACCESS_TOKEN || env.SHOPIFY_ADMIN_TOKEN || "").trim();
-  const shop = String(env.SHOPIFY_SHOP_DOMAIN || env.SHOPIFY_STORE_DOMAIN || DEFAULT_SHOP_DOMAIN).trim()
-    .replace(/^https?:\/\//, "").replace(/\/$/, "");
-  return { token, shop, ready: !!(token && shop) };
+  const shop = shopifyShopDomain(env);
+  const clientId = String(env.SHOPIFY_CLIENT_ID || "").trim();
+  const clientSecret = String(env.SHOPIFY_CLIENT_SECRET || "").trim();
+  const staticToken = String(env.SHOPIFY_ADMIN_ACCESS_TOKEN || env.SHOPIFY_ACCESS_TOKEN || env.SHOPIFY_ADMIN_TOKEN || "").trim();
+  // Dev Dashboard apps use the client credentials grant. A leftover static
+  // token still works if someone has one, but it is only the fallback.
+  const mode = (clientId && clientSecret) ? "client_credentials" : staticToken ? "static_token" : "none";
+  return {
+    shop,
+    mode,
+    ready: mode !== "none" && !!shop,
+    clientId,
+    clientSecret,
+    staticToken,
+    token: mode === "static_token" ? staticToken : "",
+  };
+}
+
+// Safe to send to the browser: whether Shopify is configured, and how.
+export function shopifyPublicStatus(env = process.env) {
+  const cfg = shopifyConfig(env);
+  return { tokenConfigured: !!cfg.ready, tokenMode: cfg.mode, shop: cfg.shop };
+}
+
+function tokenErrorMessage(status, data) {
+  const detail = data?.error_description || data?.error || data?.errors || "";
+  const text = typeof detail === "string" ? detail : "";
+  return text ? `Shopify token request failed (${status}): ${text}` : `Shopify token request failed (${status})`;
+}
+
+async function requestClientCredentialsToken({ shop, clientId, clientSecret, fetchImpl, now }) {
+  const r = await fetchImpl(`https://${shop}/admin/oauth/access_token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+    body: new URLSearchParams({
+      grant_type: "client_credentials",
+      client_id: clientId,
+      client_secret: clientSecret,
+    }).toString(),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok || !data.access_token) throw new Error(tokenErrorMessage(r.status, data));
+  const expiresIn = Number(data.expires_in) || 86399;
+  return { token: data.access_token, expiresAt: now() + expiresIn * 1000 };
+}
+
+export async function getShopifyAccessToken({ env = process.env, fetchImpl = fetch, now = Date.now } = {}) {
+  const cfg = shopifyConfig(env);
+  if (!cfg.ready) {
+    throw new Error("Shopify isn't connected yet: set SHOPIFY_CLIENT_ID and SHOPIFY_CLIENT_SECRET on the server (or SHOPIFY_ADMIN_ACCESS_TOKEN as a fallback).");
+  }
+  if (cfg.mode === "static_token") return { token: cfg.staticToken, shop: cfg.shop, mode: cfg.mode };
+
+  if (tokenCache && tokenCache.shop === cfg.shop && now() < tokenCache.expiresAt - TOKEN_REFRESH_MS) {
+    return { token: tokenCache.token, shop: cfg.shop, mode: cfg.mode };
+  }
+  if (!tokenRequest) {
+    tokenRequest = requestClientCredentialsToken({
+      shop: cfg.shop, clientId: cfg.clientId, clientSecret: cfg.clientSecret, fetchImpl, now,
+    }).then((got) => {
+      tokenCache = { shop: cfg.shop, token: got.token, expiresAt: got.expiresAt };
+      return got;
+    }).finally(() => { tokenRequest = null; });
+  }
+  const got = await tokenRequest;
+  return { token: got.token, shop: cfg.shop, mode: cfg.mode };
 }
 
 export function supabaseConfig(env = process.env) {
@@ -40,16 +120,28 @@ function syncRecord({ status, tracking, message, fulfillmentId, shopifyOrderId, 
   };
 }
 
-export async function shopifyGraphql({ shop, token, query, variables, fetchImpl = fetch }) {
-  const r = await fetchImpl(`https://${shop}/admin/api/${SHOPIFY_API_VERSION}/graphql.json`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Shopify-Access-Token": token,
-    },
-    body: JSON.stringify({ query, variables }),
-  });
-  const data = await r.json().catch(() => ({}));
+export async function shopifyGraphql({ shop, token, query, variables, fetchImpl = fetch, retryOnUnauthorized, env }) {
+  const send = async (accessToken) => {
+    const r = await fetchImpl(`https://${shop}/admin/api/${SHOPIFY_API_VERSION}/graphql.json`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Shopify-Access-Token": accessToken,
+      },
+      body: JSON.stringify({ query, variables }),
+    });
+    const data = await r.json().catch(() => ({}));
+    return { r, data };
+  };
+
+  let { r, data } = await send(token);
+  // A cached client-credentials token can expire between the check and
+  // the call. Ask for a new one once, then give up.
+  if (r.status === 401 && retryOnUnauthorized) {
+    clearShopifyTokenCache();
+    const fresh = await getShopifyAccessToken({ env, fetchImpl });
+    ({ r, data } = await send(fresh.token));
+  }
   if (!r.ok) {
     const msg = data?.errors?.[0]?.message || data?.error || `Shopify HTTP ${r.status}`;
     throw new Error(msg);
@@ -79,11 +171,11 @@ const ORDER_FIELDS = `
   }
 `;
 
-export async function findShopifyOrder({ shop, token, fetchImpl, shopifyOrderId, orderName }) {
+export async function findShopifyOrder({ shop, token, fetchImpl, shopifyOrderId, orderName, retryOnUnauthorized, env }) {
   const gid = shopifyOrderGid(shopifyOrderId);
   if (gid) {
     const data = await shopifyGraphql({
-      shop, token, fetchImpl,
+      shop, token, fetchImpl, retryOnUnauthorized, env,
       query: `query($id: ID!) { order(id: $id) { ${ORDER_FIELDS} } }`,
       variables: { id: gid },
     });
@@ -92,7 +184,7 @@ export async function findShopifyOrder({ shop, token, fetchImpl, shopifyOrderId,
   const name = String(orderName || "").replace(/^#/, "").trim();
   if (!name) return null;
   const data = await shopifyGraphql({
-    shop, token, fetchImpl,
+    shop, token, fetchImpl, retryOnUnauthorized, env,
     query: `query($q: String!) { orders(first: 5, query: $q) { nodes { ${ORDER_FIELDS} } } }`,
     variables: { q: `name:${name}` },
   });
@@ -149,7 +241,7 @@ function groupByLocation(fos) {
   return [...groups.values()];
 }
 
-export async function fulfillShopifyOrder({ order, items, shop, token, fetchImpl, notifyCustomer = true }) {
+export async function fulfillShopifyOrder({ order, items, shop, token, fetchImpl, notifyCustomer = true, retryOnUnauthorized, env }) {
   const want = items.map((x) => x.number);
   const successful = (order.fulfillments || []).filter((f) => f.status === "SUCCESS" || f.status === "OPEN" || !f.status);
   const existingNumbers = successful.flatMap(fulfillmentNumbers);
@@ -169,7 +261,7 @@ export async function fulfillShopifyOrder({ order, items, shop, token, fetchImpl
   if (successful.length && !openFulfillmentOrders(order).length) {
     const fulfillmentId = successful[0].id;
     const data = await shopifyGraphql({
-      shop, token, fetchImpl,
+      shop, token, fetchImpl, retryOnUnauthorized, env,
       query: `mutation($id: ID!, $tracking: FulfillmentTrackingInput!, $notify: Boolean) {
         fulfillmentTrackingInfoUpdate(fulfillmentId: $id, trackingInfoInput: $tracking, notifyCustomer: $notify) {
           fulfillment { id status trackingInfo { company number url } }
@@ -197,7 +289,7 @@ export async function fulfillShopifyOrder({ order, items, shop, token, fetchImpl
   let lastId = "";
   for (const group of groupByLocation(open)) {
     const data = await shopifyGraphql({
-      shop, token, fetchImpl,
+      shop, token, fetchImpl, retryOnUnauthorized, env,
       query: `mutation($fulfillment: FulfillmentInput!) {
         fulfillmentCreate(fulfillment: $fulfillment) {
           fulfillment { id status trackingInfo { company number url } }
@@ -247,14 +339,16 @@ export async function syncWorkOrderToShopify(wo, { env = process.env, fetchImpl 
     return {
       shopifySync: syncRecord({
         status: "error", tracking, at,
-        message: "Shopify isn't connected yet: SHOPIFY_ADMIN_ACCESS_TOKEN is not set on the server.",
+        message: "Shopify isn't connected yet: set SHOPIFY_CLIENT_ID and SHOPIFY_CLIENT_SECRET on the server (or SHOPIFY_ADMIN_ACCESS_TOKEN as a fallback).",
       }),
     };
   }
 
   try {
+    const { token } = await getShopifyAccessToken({ env, fetchImpl });
+    const gql = { shop: cfg.shop, token, fetchImpl, retryOnUnauthorized: cfg.mode === "client_credentials", env };
     const order = await findShopifyOrder({
-      shop: cfg.shop, token: cfg.token, fetchImpl,
+      ...gql,
       shopifyOrderId: wo.shopifyOrderId, orderName: shopifyOrderName(wo),
     });
     if (!order) {
@@ -274,7 +368,7 @@ export async function syncWorkOrderToShopify(wo, { env = process.env, fetchImpl 
       };
     }
     const result = await fulfillShopifyOrder({
-      order, items, shop: cfg.shop, token: cfg.token, fetchImpl, notifyCustomer: true,
+      order, items, ...gql, notifyCustomer: true,
     });
     return {
       shopifyOrderId: order.id,
@@ -362,4 +456,37 @@ export async function runShopifyFulfill({ workOrderId, workOrder, force = false,
     }
   }
   return { ok: result.shopifySync?.status === "synced" || result.shopifySync?.status === "skipped", ...result, workOrderId: wo.id };
+}
+
+// Failed sends stay on the work order as shopifySync.status "error".
+// Opening Ops, or POST { retryFailed: true }, tries those again. Orders
+// that never attempted a sync are left alone so old shipped jobs aren't
+// fulfilled (and customers emailed) by surprise.
+export function needsShopifyRetry(wo) {
+  if (!isShopifyWorkOrder(wo) || wo?.cancelledAt) return false;
+  if (!shopifyTrackingKey(wo) || shopifyAlreadySynced(wo)) return false;
+  return wo?.shopifySync?.status === "error";
+}
+
+export async function retryFailedShopifySyncs({ env = process.env, fetchImpl = fetch } = {}) {
+  if (!shopifyConfig(env).ready) {
+    return { ok: false, skipped: true, reason: "not_configured", retried: 0, results: [] };
+  }
+  const sb = supabaseConfig(env);
+  if (!sb.ready) throw new Error("no Supabase settings");
+  const { value } = await readWorkOrders(sb, fetchImpl);
+  const failed = value.filter(needsShopifyRetry);
+  const results = [];
+  for (const wo of failed) {
+    const result = await runShopifyFulfill({
+      workOrderId: wo.id, workOrder: wo, force: true, env, fetchImpl,
+    });
+    results.push({
+      workOrderId: wo.id,
+      shopifyOrderId: result.shopifyOrderId || result.shopifySync?.shopifyOrderId || "",
+      shopifySync: result.shopifySync,
+      ok: !!result.ok,
+    });
+  }
+  return { ok: results.every((r) => r.ok), retried: results.length, results };
 }
