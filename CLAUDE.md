@@ -37,7 +37,11 @@ one database, so a change in either shows up in both.
     `?key=`). Claude reads the email; new orders go in via `enterRockinOrder()`, label-only emails via
     `attachRockinLabels()`. `?dry=1` reads without writing.
   - `POST /api/shopify-order`: Shopify `orders/create` webhook, verified by HMAC with
-    `SHOPIFY_WEBHOOK_SECRET`, entered through `enterOrder()`. `GET` is a health check.
+    `SHOPIFY_WEBHOOK_SECRET`, entered through `enterOrder()`. After a paid samples-only
+    order it also creates a single-use sample credit code (`scripts/sample-credit.mjs`).
+    Missing discount scopes are logged and stored on the work order; they never
+    block the order. `GET` is a health check. `GET ?check=1` reports whether the
+    sample-credit scopes are granted.
   - `POST /api/shopify-fulfill`: after a Shopify work order gets a tracking number
     or is marked shipped, fulfills the matching Shopify order and emails the
     customer. Gets an Admin API token with the client credentials grant from
@@ -79,7 +83,7 @@ one database, so a change in either shows up in both.
   `displayUnit` is how they're shown. A sales order's `unitPrice` is per `displayUnit`.
 - Products with category `service` (like `INSTALL`) are sold, not stocked: they stay
   off counts, floor pickers and square-foot totals.
-- This app never shows money. Prices live in GNWS Office. Exceptions: the Walk-in Prices tab (`WalkInPricesTab`), Shippo label prices when buying a label, and what's owed for driving and dumps, which only managers (Ero, Leo: `gnws_me().is_admin`) see (`showMoney`).
+- This app never shows money. Prices live in GNWS Office. Exceptions: the Walk-in Prices tab (`WalkInPricesTab`), Shippo label prices when buying a label, sample credit amounts on a Shopify sample work order, and what's owed for driving and dumps, which only managers (Ero, Leo: `gnws_me().is_admin`) see (`showMoney`).
 - Who's doing something is always the logged-in person (`deviceUser`, from `gnws_me`). There's no name picker; `whoWorking` is the same name.
 - Fonts: body is Nunito (`MONO` const, kept for history), big headings and the app name use Luckiest Guy (`DISPLAY`, `H_DISPLAY`, `public/fonts`).
 - Customer update emails were removed Dec 25, 2026. Don't bring them back unless Ero asks.

@@ -22,6 +22,7 @@
 
 import crypto from "node:crypto";
 import { enterOrder, loadListings, markCancelled } from "../scripts/order-intake/enter-order.mjs";
+import { handleShopifySampleCredit, probeSampleCredit, sampleCreditPublicStatus } from "../scripts/sample-credit.mjs";
 
 function signatureOk(rawBody, header, secret) {
   const expected = crypto.createHmac("sha256", secret).update(rawBody).digest();
@@ -109,7 +110,11 @@ export async function POST(request) {
         cancelledAt: order.cancelled_at, reason: order.cancel_reason || "",
       });
       console.log(`[shopify-order] ${label} cancelled: ${lines.join(" ")}`);
-      return Response.json(result);
+      const sampleCredit = await handleShopifySampleCredit(order, { topic: "orders/cancelled" });
+      if (sampleCredit?.status && sampleCredit.status !== "ignored") {
+        console.log(`[shopify-order] ${label} sample credit: ${sampleCredit.status}${sampleCredit.reason ? ` (${sampleCredit.reason})` : ""}`);
+      }
+      return Response.json({ ...result, sampleCredit });
     } catch (e) {
       console.error(`[shopify-order] ${label} cancel: ${e.message}`);
       return Response.json({ error: e.message, order: label }, { status: 500 });
@@ -120,7 +125,13 @@ export async function POST(request) {
   try {
     const { code, lines, ...result } = await enterOrder(toIntakeOrder(order));
     console.log(`[shopify-order] ${label} (webhook ${request.headers.get("x-shopify-webhook-id") || "?"}): ${result.status}\n${lines.join("\n")}`);
-    return Response.json(result);
+    // Credit work never blocks the order. Missing scopes are logged and
+    // stored on the work order so the crew can see them.
+    const sampleCredit = await handleShopifySampleCredit(order, { topic: "orders/create" });
+    if (sampleCredit?.status && sampleCredit.status !== "ignored") {
+      console.log(`[shopify-order] ${label} sample credit: ${sampleCredit.status}${sampleCredit.reason ? ` (${sampleCredit.reason})` : ""}`);
+    }
+    return Response.json({ ...result, sampleCredit });
   } catch (e) {
     console.error(`[shopify-order] ${label}: ${e.message}`);
     return Response.json({ error: e.message, order: label }, { status: 500 });
@@ -129,8 +140,15 @@ export async function POST(request) {
 
 // A health check that reveals nothing secret: whether a secret is set, and
 // whether the catalog map made it into the deployed function.
-export async function GET() {
+export async function GET(request) {
   let listings = null;
   try { const l = loadListings(); listings = Object.values(l).filter(Array.isArray).reduce((s, a) => s + a.length, 0); } catch { /* reported as null */ }
-  return Response.json({ route: "shopify orders/create + orders/cancelled", secretConfigured: !!process.env.SHOPIFY_WEBHOOK_SECRET, listingEntries: listings });
+  const check = String(request?.url ? new URL(request.url).searchParams.get("check") || "" : "") === "1";
+  const sampleCredit = check ? await probeSampleCredit() : sampleCreditPublicStatus();
+  return Response.json({
+    route: "shopify orders/create + orders/cancelled",
+    secretConfigured: !!process.env.SHOPIFY_WEBHOOK_SECRET,
+    listingEntries: listings,
+    sampleCredit,
+  });
 }
