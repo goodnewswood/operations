@@ -6,7 +6,7 @@ import {
 import {
   normalizeShopifyOrder, sampleAmountPaid, isSamplesOnlyOrder, sampleCreditSkipReason,
   isFakeSampleOrder, issueSampleCredit, redeemSampleCredit, handleShopifySampleCredit,
-  discountInputForTest,
+  discountInputForTest, sampleCreditMetafields,
 } from "./sample-credit.mjs";
 import { clearShopifyTokenCache } from "./shopify-fulfill.mjs";
 
@@ -139,7 +139,7 @@ function jsonResponse(body, status = 200) {
   return { ok: status >= 200 && status < 300, status, json: async () => body };
 }
 
-function mockShopify({ scopes = ["write_discounts", "read_customers", "write_customers", "read_orders"], onMutation } = {}) {
+function mockShopify({ scopes = ["write_discounts", "read_customers", "write_customers", "write_orders", "read_orders"], onMutation } = {}) {
   const calls = [];
   const fetchImpl = async (url, opts = {}) => {
     if (String(url).includes("/admin/oauth/access_token")) {
@@ -201,6 +201,37 @@ describe("issuing sample credit", () => {
     assert.equal(result.credit.amount, "5.00");
     assert.equal(created.variables.input.code, "SAMPLE-71065");
     assert.equal(created.variables.input.usageLimit, 1);
+    clearShopifyTokenCache();
+  });
+
+  it("builds order and customer metafields the shipping email can read", () => {
+    const fields = sampleCreditMetafields("gid://shopify/Order/1", {
+      code: "SAMPLE-71065",
+      amount: "5.00",
+      applyUrl: "https://ethicawood.com/discount/SAMPLE-71065?redirect=/collections/all",
+    });
+    assert.deepEqual(fields.map((f) => [f.namespace, f.key, f.type, f.value]), [
+      ["custom", "sample_credit_code", "single_line_text_field", "SAMPLE-71065"],
+      ["custom", "sample_credit_amount", "number_decimal", "5.00"],
+      ["custom", "sample_credit_url", "url", "https://ethicawood.com/discount/SAMPLE-71065?redirect=/collections/all"],
+    ]);
+  });
+
+  it("writes those metafields on the samples order and the customer", async () => {
+    clearShopifyTokenCache();
+    const { fetchImpl, calls } = mockShopify();
+    await issueSampleCredit(normalizeShopifyOrder(restSampleOrder({
+      admin_graphql_api_id: "gid://shopify/Order/7344232890669",
+    })), {
+      env: liveEnv, fetchImpl, now: () => Date.parse("2026-12-30T00:00:00Z"),
+    });
+    const sets = calls.filter((c) => String(c.query || "").includes("metafieldsSet"));
+    const owners = sets.flatMap((c) => (c.variables?.metafields || []).map((m) => `${m.ownerId}:${m.namespace}.${m.key}`));
+    assert.equal(owners.includes("gid://shopify/Order/7344232890669:custom.sample_credit_code"), true);
+    assert.equal(owners.includes("gid://shopify/Order/7344232890669:custom.sample_credit_amount"), true);
+    assert.equal(owners.includes("gid://shopify/Order/7344232890669:custom.sample_credit_url"), true);
+    assert.equal(owners.includes("gid://shopify/Customer/31545944736045:custom.sample_credit_code"), true);
+    assert.equal(owners.includes("gid://shopify/Customer/31545944736045:custom.sample_credit_url"), true);
     clearShopifyTokenCache();
   });
 

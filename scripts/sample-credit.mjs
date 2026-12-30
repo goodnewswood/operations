@@ -19,6 +19,7 @@ import {
   SKIP_SAMPLE_ORDER_NUMBERS, sampleCreditCode, isSampleCreditCode,
   sampleCreditApplyUrl, moneyAmount, addMonthsIso, isSampleLine,
   productGid, customerGid, orderGid,
+  SAMPLE_CREDIT_METAFIELD_NAMESPACE, SAMPLE_CREDIT_METAFIELD_KEYS, SAMPLE_CREDIT_METAFIELD_TYPES,
 } from "../src/sampleCredit.js";
 
 const WO_KEY = "gnws-shared-workorders-v1";
@@ -417,6 +418,50 @@ async function deactivateDiscount(id, ctx) {
   if (errs.length) throw new Error(errs.map((e) => e.message).join("; "));
 }
 
+export function sampleCreditMetafields(ownerId, credit) {
+  if (!ownerId || !credit?.code) return [];
+  return [
+    {
+      ownerId,
+      namespace: SAMPLE_CREDIT_METAFIELD_NAMESPACE,
+      key: SAMPLE_CREDIT_METAFIELD_KEYS.code,
+      type: SAMPLE_CREDIT_METAFIELD_TYPES.code,
+      value: String(credit.code),
+    },
+    {
+      ownerId,
+      namespace: SAMPLE_CREDIT_METAFIELD_NAMESPACE,
+      key: SAMPLE_CREDIT_METAFIELD_KEYS.amount,
+      type: SAMPLE_CREDIT_METAFIELD_TYPES.amount,
+      value: moneyAmount(credit.amount),
+    },
+    {
+      ownerId,
+      namespace: SAMPLE_CREDIT_METAFIELD_NAMESPACE,
+      key: SAMPLE_CREDIT_METAFIELD_KEYS.url,
+      type: SAMPLE_CREDIT_METAFIELD_TYPES.url,
+      value: credit.applyUrl || sampleCreditApplyUrl(credit.code),
+    },
+  ];
+}
+
+async function setMetafields(metafields, ctx) {
+  if (!metafields.length) return;
+  const meta = await gql({
+    ...ctx,
+    query: `mutation($metafields: [MetafieldsSetInput!]!) {
+      metafieldsSet(metafields: $metafields) { userErrors { field message } }
+    }`,
+    variables: { metafields },
+  });
+  const metaErrs = meta?.metafieldsSet?.userErrors || [];
+  if (metaErrs.length) throw new Error(metaErrs.map((e) => e.message).join("; "));
+}
+
+async function writeOwnerCreditMetafields(ownerId, credit, ctx) {
+  await setMetafields(sampleCreditMetafields(ownerId, credit), ctx);
+}
+
 async function writeCustomerCredit({ customerId, credit, ctx }) {
   if (!customerId) return;
   const value = JSON.stringify({
@@ -427,19 +472,13 @@ async function writeCustomerCredit({ customerId, credit, ctx }) {
     applyUrl: credit.applyUrl,
     sourceOrders: credit.sourceOrders,
   });
-  const meta = await gql({
-    ...ctx,
-    query: `mutation($metafields: [MetafieldsSetInput!]!) {
-      metafieldsSet(metafields: $metafields) { userErrors { field message } }
-    }`,
-    variables: {
-      metafields: [{
-        ownerId: customerId, namespace: META_NS, key: META_KEY, type: "json", value,
-      }],
-    },
-  });
-  const metaErrs = meta?.metafieldsSet?.userErrors || [];
-  if (metaErrs.length) throw new Error(metaErrs.map((e) => e.message).join("; "));
+  const metafields = [{
+    ownerId: customerId, namespace: META_NS, key: META_KEY, type: "json", value,
+  }];
+  if (credit.status === "issued" || credit.status === "stacked") {
+    metafields.push(...sampleCreditMetafields(customerId, credit));
+  }
+  await setMetafields(metafields, ctx);
 
   if (credit.status === "issued" || credit.status === "stacked") {
     await gql({
@@ -478,7 +517,14 @@ async function persistCredit(order, credit, { dryRun, env, fetchImpl, ctx }) {
     try { await writeCustomerCredit({ customerId: order.customerId, credit, ctx }); } catch (e) {
       console.error(`[sample-credit] #${order.orderNumber} customer metafield/tag:`, e.message);
     }
-    if (credit.status === "issued" || credit.status === "stacked") await tagOrder(order.id, ctx);
+    if (credit.status === "issued" || credit.status === "stacked") {
+      // Write these at order-create time so the shipping confirmation
+      // email can read them when the samples later go out.
+      try { await writeOwnerCreditMetafields(order.id, credit, ctx); } catch (e) {
+        console.error(`[sample-credit] #${order.orderNumber} order metafields:`, e.message);
+      }
+      await tagOrder(order.id, ctx);
+    }
   }
   return credit;
 }
@@ -701,7 +747,7 @@ export async function issueSampleCredit(rawOrder, { dryRun = false, env = proces
       ...planned,
       status: needsScopes ? "needs_scopes" : "error",
       message: needsScopes
-        ? "Need Shopify scopes: write_discounts, read_customers, write_customers."
+        ? "Need Shopify scopes: write_discounts, read_customers, write_customers, write_orders."
         : (e.message || "Couldn't create the sample credit."),
     });
     try { await persistCredit(order, credit, { dryRun, env, fetchImpl, ctx }); } catch { /* logged below */ }

@@ -61,6 +61,10 @@ Each code:
 - stacks with WELCOME15 when WELCOME15 is set to combine with order discounts
 - expires after 6 months
 - is stored on the Ops work order, the Shopify customer metafield `gnws.sample_credit`, and the customer tag `sample-credit`
+- is also written, at order-create time, to these metafields on the samples order and on the customer, so the shipping confirmation email can show the credit before the samples ship:
+  - `custom.sample_credit_code` (`single_line_text_field`)
+  - `custom.sample_credit_amount` (`number_decimal`)
+  - `custom.sample_credit_url` (`url`, the auto-apply link)
 
 The auto-apply link looks like `https://ethicawood.com/discount/SAMPLE-71065?redirect=/collections/all`. Ops shows the code and link on the sample work order so it can go in an email. This change does not send email.
 
@@ -74,7 +78,8 @@ The Dev Dashboard app **GNWS Ops Fulfillment Sync** currently has orders, fulfil
 | --- | --- |
 | `write_discounts` | Create, update, turn off, and turn back on the sample credit codes |
 | `read_customers` | Read the buyer so the code can be limited to them |
-| `write_customers` | Save the code on the customer metafield and tag |
+| `write_customers` | Save the code on the customer metafields and tag |
+| `write_orders` | Save the code on the samples order metafields. The current `orders` grant may already include this. |
 | `read_all_orders` | Needed for the 90-day backfill, because `read_orders` only covers 60 days |
 
 Until those scopes are approved, sample orders still come into Ops. The work order shows that the credit is waiting on scopes, and the webhook does not crash.

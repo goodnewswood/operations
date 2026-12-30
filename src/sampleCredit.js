@@ -12,7 +12,22 @@ export const SAMPLE_CREDIT_SCOPES = [
   "write_discounts",
   "read_customers",
   "write_customers",
+  "write_orders",
 ];
+
+// Shipping confirmation reads these. Written on the samples order and
+// on the customer as soon as the code is created, before fulfillment.
+export const SAMPLE_CREDIT_METAFIELD_NAMESPACE = "custom";
+export const SAMPLE_CREDIT_METAFIELD_KEYS = {
+  code: "sample_credit_code",
+  amount: "sample_credit_amount",
+  url: "sample_credit_url",
+};
+export const SAMPLE_CREDIT_METAFIELD_TYPES = {
+  code: "single_line_text_field",
+  amount: "number_decimal",
+  url: "url",
+};
 
 // Orders older than 60 days need this extra scope. The 90-day backfill uses it.
 export const SAMPLE_CREDIT_BACKFILL_SCOPES = [
